@@ -117,14 +117,25 @@ export function Editor({
         >
           <video
             ref={video}
-            src={url + "#t=0.001"}
+            src={url}
             preload="auto"
             muted={muted}
             playsInline
             onError={onFail}
             onLoadedMetadata={(e) => {
               const el = e.currentTarget;
+              if (
+                !Number.isFinite(el.duration) ||
+                el.duration <= 0 ||
+                !el.videoWidth ||
+                !el.videoHeight
+              ) {
+                onFail();
+                return;
+              }
               setLen(el.duration);
+              if (el.currentTime === 0 && el.duration > 0.1)
+                el.currentTime = 0.001;
               onInfo({
                 w: el.videoWidth,
                 h: el.videoHeight,

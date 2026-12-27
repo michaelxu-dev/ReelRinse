@@ -79,9 +79,9 @@ function msg(err: string, t: Translator) {
       "无法读取这个视频。请换用 H.264 或 HEVC 编码的 MP4、MOV 文件。",
       "Use an MP4 or MOV file with H.264 or HEVC video.",
     ),
-    preview: t(
-      "浏览器无法预览这个视频，请换用 Safari 或 H.264 格式。",
-      "Try Safari or use an H.264 video for preview.",
+    read: t(
+      "手机没有读到文件。请将视频存到“文件”后重新选择。",
+      "Save the video to Files, then choose it again.",
     ),
     size: t("请选择 50 MB 以内的视频。", "Choose a video up to 50 MB."),
     duration: t(
@@ -160,6 +160,16 @@ function App() {
   const [loading, wait] = useState(false);
   const [f, file] = useState<File | null>(null);
   const [url, src] = useState("");
+  const [preview, previewState] = useState<
+    "initial" | "retry" | "ready" | "failed"
+  >("initial");
+  // Ignore stale media events and file reads after switching clips.
+  const currentURL = useRef("");
+  const retrying = useRef(false);
+  function setSource(next: string) {
+    currentURL.current = next;
+    src(next);
+  }
   const [info, meta] = useState<Info | null>(null);
   const [box, select] = useState<Rect | null>(null);
   const [manual, mode] = useState(true);
@@ -178,11 +188,14 @@ function App() {
   const active = !!job && !done && !failed;
   const path = job ? "jobs/" + job.id : "";
   const output = "/api/" + path + "/file";
-  function reset() {
+  function reset(keepPicker = false) {
     forceManual.current = false;
     result(null);
     file(null);
-    src("");
+    setSource("");
+    previewState("initial");
+    retrying.current = false;
+    if (input.current && !keepPicker) input.current.value = "";
     select(null);
     meta(null);
     cut(false);
@@ -232,6 +245,20 @@ function App() {
     },
     [url],
   );
+  useEffect(() => {
+    if (
+      !f ||
+      job ||
+      percent !== null ||
+      !url ||
+      preview === "ready" ||
+      preview === "failed"
+    )
+      return;
+    // Some file providers never dispatch an error or loadedmetadata.
+    const id = window.setTimeout(() => void recoverPreview(), 10000);
+    return () => window.clearTimeout(id);
+  }, [url, preview, f, job, percent]);
   useEffect(() => {
     if (!active) return;
     let stale = false,
@@ -312,6 +339,7 @@ function App() {
       if (job) await api(path, "DELETE");
       if (again && f) {
         forceManual.current = manual || job?.error === "manual";
+        if (preview === "failed") retryPreview();
         result(null);
         setError("");
         prepare(null);
@@ -321,7 +349,7 @@ function App() {
     }
   }
   function choose(v: File, sample = false) {
-    reset();
+    reset(true);
     if (
       !v.size ||
       (!/\.(mp4|mov|m4v)$/i.test(v.name) &&
@@ -335,15 +363,69 @@ function App() {
       return;
     }
     file(v);
-    src(URL.createObjectURL(v));
+    setSource(URL.createObjectURL(v));
     if (sample) select([272 / 1152, 116 / 720, 214 / 1152, 44 / 720]);
   }
-  function report(m: Info) {
-    if (!m.w || !m.h || !Number.isFinite(m.seconds)) {
-      setError("preview");
+  async function recoverPreview() {
+    if (
+      !f ||
+      !url ||
+      currentURL.current !== url ||
+      retrying.current ||
+      preview === "failed"
+    )
+      return;
+    if (error === "duration") return;
+    if (preview === "retry" || preview === "ready") {
+      previewState("failed");
       return;
     }
+    retrying.current = true;
+    previewState("retry");
+    let timer: number | undefined;
+    try {
+      const bytes = await Promise.race([
+        f.arrayBuffer(),
+        new Promise<never>((_, reject) => {
+          timer = window.setTimeout(reject, 8000);
+        }),
+      ]);
+      if (currentURL.current !== url) return;
+      if (bytes.byteLength !== f.size) throw Error("read");
+      // Recreate a self-contained media source without the picker MIME type.
+      const copy = new File([bytes], f.name, {
+        type: "video/mp4",
+        lastModified: f.lastModified,
+      });
+      retrying.current = false;
+      file(copy);
+      setSource(URL.createObjectURL(copy));
+    } catch {
+      if (currentURL.current === url) {
+        retrying.current = false;
+        previewState("failed");
+      }
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+  function retryPreview() {
+    if (!f) return;
+    setError("");
+    meta(null);
+    previewState("initial");
+    retrying.current = false;
+    setSource(URL.createObjectURL(f));
+  }
+  function report(m: Info) {
+    if (currentURL.current !== url || retrying.current) return;
+    if (!m.w || !m.h || !Number.isFinite(m.seconds) || m.seconds <= 0) {
+      void recoverPreview();
+      return;
+    }
+    previewState("ready");
     if (m.seconds > 60.05) {
+      meta(null);
       setError("duration");
       return;
     }
@@ -381,16 +463,17 @@ function App() {
       wait(false);
     }
   }
-  function start() {
-    if (!f || !info || xhr.current || loading) return;
+  function start(skipPreview = false) {
+    if (!f || xhr.current || loading) return;
+    if (skipPreview ? preview !== "failed" : !info || !valid) return;
     setError("");
     upload(0);
     const req = (xhr.current = new XMLHttpRequest());
     const params = new URLSearchParams({
-      mode: manual ? "box" : "auto",
-      trim: String(trim),
+      mode: !skipPreview && manual ? "box" : "auto",
+      trim: String(!skipPreview && trim),
     });
-    if (manual && box) params.set("box", box.join(","));
+    if (!skipPreview && manual && box) params.set("box", box.join(","));
     req.open("POST", "/api/jobs?" + params);
     req.setRequestHeader("X-ReelRinse", "1");
     uploadId.current = crypto.randomUUID();
@@ -409,7 +492,7 @@ function App() {
           .then((jobs) => {
             if (jobs[0]) {
               file(null);
-              src("");
+              setSource("");
               result(jobs[0]);
             } else setError("busy");
           })
@@ -421,7 +504,13 @@ function App() {
       xhr.current = null;
       upload(null);
     };
-    req.send(f);
+    try {
+      req.send(f);
+    } catch {
+      xhr.current = null;
+      upload(null);
+      setError("read");
+    }
   }
   async function share() {
     if (shareFile) {
@@ -661,21 +750,18 @@ function App() {
               <div className="tile">
                 <ArrowUpFromLine />
               </div>
-              <button className="cta" onClick={() => input.current?.click()}>
+              <button
+                className="cta"
+                onClick={() => {
+                  if (input.current) {
+                    input.current.value = "";
+                    input.current.click();
+                  }
+                }}
+              >
                 <Film />
                 {t("选择视频", "Select video")}
               </button>
-              <input
-                hidden
-                ref={input}
-                type="file"
-                accept=".mov,.mp4,.m4v,video/mp4,video/quicktime"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) choose(f);
-                  e.target.value = "";
-                }}
-              />
               <p>{t("也可以拖放到这里", "Or drop your clip here")}</p>
               <div className="sub">
                 MP4 / MOV · 50 MB · {t("最长 60 秒", "60 s max")}
@@ -698,10 +784,49 @@ function App() {
           <div className="hint">
             <ShieldCheck />
             {t(
-              "确认选区后才上传，成片 30 分钟后自动删除。",
+              "点击上传按钮才会发送视频，成片 30 分钟后自动删除。",
               "Upload starts after you confirm. Results expire after 30 minutes.",
             )}
           </div>
+        </section>
+      );
+    if (preview === "failed")
+      return (
+        <section className="card progress fallback">
+          <div className="tile">
+            <Film />
+          </div>
+          <h2>{t("手机暂时无法预览", "Preview unavailable")}</h2>
+          <div className="filename">
+            {f.name} · {mb(f.size)}
+          </div>
+          <p>
+            {t(
+              "如果是 9∶16 的 TikTok 竖屏视频，可以直接上传到处理电脑，自动识别水印并保留片尾。",
+              "For a 9:16 TikTok video, upload it to the processing computer for automatic detection. The ending will be kept.",
+            )}
+          </p>
+          {warn}
+          <button
+            className="cta"
+            disabled={loading}
+            onClick={() => start(true)}
+          >
+            <ArrowUpFromLine />
+            {t("跳过预览，上传并自动处理", "Skip preview & upload")}
+          </button>
+          <button
+            className="outline full"
+            disabled={loading}
+            onClick={retryPreview}
+          >
+            <RefreshCw />
+            {t("重新预览", "Retry preview")}
+          </button>
+          <button className="back link center" onClick={() => reset()}>
+            <ArrowLeft />
+            {t("更换视频", "Change video")}
+          </button>
         </section>
       );
     return (
@@ -719,9 +844,10 @@ function App() {
             update={select}
             manual={manual}
             onInfo={report}
-            onFail={() => setError("preview")}
+            onFail={recoverPreview}
           />
           <p className="caption">
+            <span className="clipname">{f.name}</span>
             {info && (
               <span>
                 {info.w} × {info.h} · {info.seconds.toFixed(1)} s ·{" "}
@@ -732,79 +858,93 @@ function App() {
         </div>
         <section className="card panel">
           <h2>{t("去除水印", "Remove watermark")}</h2>
-          <div className="seg">
-            <button className={manual ? "on" : ""} onClick={() => mode(true)}>
-              <Scan />
-              {t("手动框选", "Manual")}
-            </button>
-            <button
-              className={!manual ? "on" : ""}
-              disabled={!canAuto}
-              onClick={() => mode(false)}
-            >
-              <ScanLine />
-              {t("自动识别", "Auto")}
-            </button>
-          </div>
-          {manual ? (
+          {preview !== "ready" ? (
+            <p className="preview-status" role="status">
+              {loadingIcon}
+              {preview === "retry"
+                ? t("正在重新读取视频…", "Retrying preview…")
+                : t("正在读取视频…", "Opening video…")}
+            </p>
+          ) : (
             <>
-              <p>
-                {t(
-                  "在画面上拖动，框住固定水印。拖动边角调整大小。",
-                  "Draw around a fixed watermark. Drag a corner to resize.",
-                )}
-              </p>
-              <div className="row">
-                <span>
-                  {box && info
-                    ? Math.round(box[2] * info.w) +
-                      " × " +
-                      Math.round(box[3] * info.h) +
-                      " px"
-                    : t("尚未框选", "No selection")}
-                </span>
+              <div className="seg">
                 <button
-                  className="link"
-                  disabled={!box}
-                  onClick={() => select(null)}
+                  className={manual ? "on" : ""}
+                  onClick={() => mode(true)}
                 >
-                  {t("清除选区", "Clear")}
+                  <Scan />
+                  {t("手动框选", "Manual")}
+                </button>
+                <button
+                  className={!manual ? "on" : ""}
+                  disabled={!canAuto}
+                  onClick={() => mode(false)}
+                >
+                  <ScanLine />
+                  {t("自动识别", "Auto")}
                 </button>
               </div>
-              {tooBig && <div role="alert">{msg("box", t)}</div>}
-              {!canAuto && (
-                <p className="sub">
+              {manual ? (
+                <>
+                  <p>
+                    {t(
+                      "在画面上拖动，框住固定水印。拖动边角调整大小。",
+                      "Draw around a fixed watermark. Drag a corner to resize.",
+                    )}
+                  </p>
+                  <div className="row">
+                    <span>
+                      {box && info
+                        ? Math.round(box[2] * info.w) +
+                          " × " +
+                          Math.round(box[3] * info.h) +
+                          " px"
+                        : t("尚未框选", "No selection")}
+                    </span>
+                    <button
+                      className="link"
+                      disabled={!box}
+                      onClick={() => select(null)}
+                    >
+                      {t("清除选区", "Clear")}
+                    </button>
+                  </div>
+                  {tooBig && <div role="alert">{msg("box", t)}</div>}
+                  {!canAuto && (
+                    <p className="sub">
+                      {t(
+                        "自动识别仅适用于 9∶16 竖屏。",
+                        "Auto is available for 9:16 portrait video.",
+                      )}
+                    </p>
+                  )}
+                </>
+              ) : (
+                <p>
                   {t(
-                    "自动识别仅适用于 9∶16 竖屏。",
-                    "Auto is available for 9:16 portrait video.",
+                    "适用于水印在左侧中部和右下角交替出现的 TikTok 竖屏视频。",
+                    "For portrait TikTok clips with a mark that moves between mid-left and lower right.",
                   )}
                 </p>
               )}
-            </>
-          ) : (
-            <p>
-              {t(
-                "适用于水印在左侧中部和右下角交替出现的 TikTok 竖屏视频。",
-                "For portrait TikTok clips with a mark that moves between mid-left and lower right.",
+              {canAuto && (
+                <label className="cut">
+                  <Scissors />
+                  {t("剪掉识别到的 TikTok 片尾", "Trim detected TikTok outro")}
+                  <input
+                    type="checkbox"
+                    checked={trim}
+                    onChange={(e) => cut(e.target.checked)}
+                  />
+                </label>
               )}
-            </p>
-          )}
-          {canAuto && (
-            <label className="cut">
-              <Scissors />
-              {t("剪掉识别到的 TikTok 片尾", "Trim detected TikTok outro")}
-              <input
-                type="checkbox"
-                checked={trim}
-                onChange={(e) => cut(e.target.checked)}
-              />
-            </label>
+            </>
           )}
           {warn}
           <button
             className="cta"
-            onClick={start}
-            disabled={!valid || loading || error === "preview"}
+            onClick={() => start()}
+            disabled={!valid || loading || preview !== "ready"}
           >
             {t("上传并处理", "Upload & process")}
             <ArrowRight />
@@ -848,6 +988,18 @@ function App() {
           )}
         </div>
       </header>
+      {/* Keep the picker mounted while a phone is providing the selected file. */}
+      <input
+        hidden
+        ref={input}
+        type="file"
+        accept=".mov,.mp4,.m4v,video/mp4,video/quicktime"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) choose(f);
+          else e.target.value = "";
+        }}
+      />
       <main>{content()}</main>
       <footer>
         <span>ReelRinse</span>
