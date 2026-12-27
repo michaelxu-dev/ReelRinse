@@ -11,6 +11,8 @@ export default {
     const { pathname, search } = url;
     if (!pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
     const allowed = [
+      [/^\/api\/admin\/session$/, ["GET", "POST", "DELETE"]],
+      [/^\/api\/admin\/report$/, ["GET"]],
       [/^\/api\/stats$/, ["GET"]],
       [/^\/api\/visits$/, ["POST"]],
       [/^\/api\/session$/, ["GET", "POST", "DELETE"]],
@@ -32,13 +34,21 @@ export default {
       (!["GET", "HEAD"].includes(method) && h.get("X-ReelRinse") !== "1")
     )
       return error(403, "origin");
+    const admin = pathname.startsWith("/api/admin/");
+    if (
+      admin &&
+      (h.get("X-ReelRinse") !== "1" ||
+        (method !== "GET" && h.get("Origin") !== url.origin) ||
+        (pathname.endsWith("/session") && search))
+    )
+      return error(403, "origin");
     if (pathname === "/api/visits") {
       if (h.get("Origin") !== url.origin) return error(403, "origin");
       if (Number(h.get("Content-Length")) > 0) return error(413, "size");
     }
     if (
       Number(h.get("Content-Length")) >
-      (pathname.endsWith("/session") ? 128 : 50000000)
+      (admin ? 1024 : pathname.endsWith("/session") ? 128 : 50000000)
     )
       return error(413, "size");
     if (
@@ -73,7 +83,10 @@ export default {
           redirect: "manual",
         }),
       );
-      if (res.status >= 500 || (res.status >= 300 && res.status < 400))
+      if (
+        (res.status >= 500 && !(admin && res.status === 503)) ||
+        (res.status >= 300 && res.status < 400)
+      )
         return error(503, "offline");
       const reply = new Response(res.body, res);
       reply.headers.set("Cache-Control", "private, no-store");

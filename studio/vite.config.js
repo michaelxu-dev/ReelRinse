@@ -12,5 +12,8 @@ export default defineConfig({
     },
   ],
   server: { proxy: { "/api": "http://127.0.0.1:3003" } },
-  build: { assetsInlineLimit: 0 },
+  build: {
+    assetsInlineLimit: 0,
+    rollupOptions: { input: ["index.html", "admin/index.html"] },
+  },
 });

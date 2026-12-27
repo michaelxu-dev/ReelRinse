@@ -10,6 +10,10 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from backend.admin import COOKIE as ADMIN_COOKIE
+from backend.admin import Admin, enroll
+from backend.usage import Usage
+
 
 class Family(unittest.TestCase):
     @classmethod
@@ -66,6 +70,108 @@ class Family(unittest.TestCase):
         self.assertEqual(
             self.client1.post("/api/session", content="wrong").status_code, 429
         )
+
+    def test_admin_separate_credentials_and_revocation(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        gate = Admin(root, self.api.CODE)
+        self.enterContext(patch.object(self.api, "admin", gate))
+        c = self.client1
+        session = "/api/admin/session"
+        report = "/api/admin/report"
+        self.assertEqual(c.get(report).status_code, 503)
+        code = enroll(root)
+        new = secrets.token_urlsafe(20)
+        self.assertTrue(c.get(session).json()["setup"])
+        self.assertEqual(c.get(report).status_code, 401)
+        self.assertEqual(
+            c.post(
+                session, json={"password": self.secret, "newPassword": new}
+            ).status_code,
+            401,
+        )
+        self.assertEqual(
+            c.post(
+                session, json={"password": code, "newPassword": self.secret}
+            ).status_code,
+            400,
+        )
+        self.assertEqual(c.post(session, content=b"x" * 1025).status_code, 413)
+        res = c.post(session, json={"password": code, "newPassword": new})
+        self.assertEqual(res.status_code, 200)
+        for flag in ("secure", "httponly", "samesite=strict", "max-age=1800"):
+            self.assertIn(flag, res.headers["set-cookie"].lower())
+        self.assertEqual(gate.path.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(new, gate.path.read_text())
+        self.assertNotIn(code, gate.path.read_text())
+        saved = c.cookies.get(ADMIN_COOKIE)
+        self.assertFalse(c.get(session).json()["setup"])
+        self.assertEqual(c.get(report).status_code, 200)
+        self.assertIn("no-store", c.get(report).headers["cache-control"])
+        for query in ("?days=0", "?page=-1", "?view=all"):
+            self.assertEqual(c.get(report + query).status_code, 400)
+        self.assertEqual(c.delete(session).status_code, 200)
+        self.assertTrue(c.get("/api/session").json()["authenticated"])
+        c.cookies.clear()
+        c.cookies.set(ADMIN_COOKIE, saved)
+        self.assertEqual(c.get(report).status_code, 401)
+        c.cookies.clear()
+        for invalid in (code, self.secret):
+            self.assertEqual(
+                c.post(session, json={"password": invalid}).status_code, 401
+            )
+        self.assertEqual(c.post(session, json={"password": new}).status_code, 200)
+        self.assertEqual(c.get("/api/jobs").status_code, 401)
+        with patch("backend.admin.time.time", return_value=time.time() + 1801):
+            self.assertEqual(c.get(report).status_code, 401)
+        enroll(root, reset=True)
+        self.assertEqual(c.get(report).status_code, 401)
+        with patch("backend.admin.time.time", return_value=time.time() + 86401):
+            self.assertEqual(c.get(session).status_code, 503)
+
+    def test_admin_rate_limit(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        gate = Admin(root, self.api.CODE)
+        self.enterContext(patch.object(self.api, "admin", gate))
+        enroll(root)
+        for expected in (401, 401, 401, 401, 401, 429):
+            r = self.client1.post(
+                "/api/admin/session",
+                json={"password": "wrong", "newPassword": "invalid-attempt"},
+            )
+            self.assertEqual(r.status_code, expected)
+        self.assertIn("retry-after", r.headers)
+        self.assertTrue(self.client1.get("/api/session").json()["authenticated"])
+
+    def test_admin_rolling_ranges_pagination_and_privacy(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        usage = Usage(root)
+        usage.initialize()
+        self.assertEqual(usage.dashboard(1, "events", 1)["records"], [])
+        now = 2_000_000_000
+        rows = [(now - i, "192.0.2.1", "CA") for i in range(21)] + [
+            (now - 86400 + 1, None, "XX"),
+            (now - 86400, "192.0.2.2", "US"),
+            (now - 7 * 86400, "192.0.2.3", "US"),
+            (now - 30 * 86400, "192.0.2.4", "CA"),
+        ]
+        with usage.connect() as db, db:
+            db.executemany("INSERT INTO visits VALUES(?,?,?)", rows)
+        with patch("backend.usage.time.time", return_value=now):
+            daily = usage.dashboard(1, "ips", 1)
+            self.assertEqual(
+                (daily["views"], daily["unique"], daily["rows"]), (22, 1, 2)
+            )
+            self.assertEqual(daily["records"][0]["hits"], 21)
+            self.assertEqual(daily["trend"][0], 1)
+            self.assertEqual(daily["trend"][-1], 21)
+            for days, size in [(1, 22), (7, 23), (30, 24)]:
+                r = usage.dashboard(days, "events", 2)
+                self.assertEqual(
+                    (r["views"], r["pages"], len(r["records"])), (size, 2, size - 20)
+                )
+                self.assertEqual(sum(r["trend"]), size)
+                self.assertEqual(sum(region["views"] for region in r["regions"]), size)
+        self.assertEqual(set(usage.public()), {"since", "processed"})
 
     def test_remembered_device_survives_restart(self):
         api = self.api

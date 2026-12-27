@@ -20,7 +20,7 @@
 
 网页首次可见时向 `POST /api/visits` 发送一次无正文请求，刷新会再记一次。会话检查、定时查询、切换语言和切回标签页不增加访问量。处理电脑离线或浏览器拦截请求时会漏记。独立 IP 仅供估算，共用网络、移动网络和 VPN 都会影响统计。Worker 采用 Cloudflare 提供的 [连接 IP](https://developers.cloudflare.com/fundamentals/reference/http-headers/#cf-connecting-ip) 和 [国家或地区代码](https://developers.cloudflare.com/workers/runtime-apis/request/)，不要把后端端口直接暴露到公网。
 
-私有日志位于 `RR_AUTH_DIR/usage.sqlite3`，和登录数据库分开。每条只保存时间、IP 和地区代码，明细保留 30 天，启动时及运行期间每小时清理一次。累计打开次数和处理成功数长期保留。请勿分享数据库或带有访客 IP 的截图。没有在线读取日志的接口，家庭码也不能读取这些数据。
+私有日志位于 `RR_AUTH_DIR/usage.sqlite3`，和登录数据库分开。每条只保存时间、IP 和地区代码，明细保留 30 天，启动时及运行期间每小时清理一次。累计打开次数和处理成功数长期保留。请勿分享数据库或带有访客 IP 的截图。在线读取报表需要独立的管理员登录，家庭码无法读取这些数据。
 
 Mac 双击 `deploy/mac-stats.command` 查看汇总，回车刷新，输入 `d` 查看逐条明细，`s` 返回汇总，`q` 退出。默认读取 `~/Library/Application Support/ReelRinse/jobs/access`。报告按电脑本地时间显示，提供近 24 小时、7 天和 30 天的打开次数、独立 IP 数及按地区统计。默认列出最近 30 条。以下命令可指定时间范围及条数，或在 Docker 中查看。
 
@@ -28,6 +28,12 @@ Mac 双击 `deploy/mac-stats.command` 查看汇总，回车刷新，输入 `d` �
 zsh deploy/mac-stats.command --days 7 --detail --limit 100
 docker compose exec processor python -m backend.usage
 ~~~
+
+### 管理员登录
+
+管理页与工作台分别加载，管理页不会计入访问次数。默认关闭在线报表。需要时在处理电脑本机运行 `.venv/bin/python -m backend.admin`，Docker 使用 `docker compose exec processor python -m backend.admin`。路径规则与本地报表相同。请通过 HTTPS 访问管理页，妥善保管生成的 24 小时一次性设置码，首次用它设置独立密码。密码至少 12 个字符，不能使用家庭码。管理员凭据文件 `RR_AUTH_DIR/admin.secret` 仅保存加盐校验值和设置状态。管理登录有效期为 30 分钟，退出或重启处理服务会结束相应会话。忘记密码或设置码过期时，在本机为上述命令加上 `--reset` 生成新码，原密码和所有管理会话随即失效。
+
+报表按最近 24 小时、7 天、30 天滚动统计，柱形图以一小时或 24 小时为一段。切换时段不会改变累计数。时间按查看设备的时区显示。按 IP 汇总时显示最后一次的地区，未知 IP 不计入独立 IP。列表默认遮挡地址，已登录管理员可点“显示 IP”查看。管理员数据只读，接口不提供下载视频、修改访问历史或管理其他设备的能力。
 
 ## 开发与测试
 

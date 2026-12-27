@@ -88,6 +88,84 @@ class Usage:
             ).fetchone()
         return {"since": since, "processed": processed}
 
+    def dashboard(self, days, view, page):
+        """One read snapshot, using the same rolling windows as the CLI."""
+        now = int(time.time())
+        start = now - days * DAY
+        step = 3600 if days == 1 else DAY
+        trend = [0] * (24 if days == 1 else days)
+        limit = 20
+        with self.connect(readonly=True) as db:
+            db.execute("BEGIN")
+            since, processed, total = db.execute(
+                "SELECT since,processed,opens FROM totals"
+            ).fetchone()
+            views, unique, unknown = db.execute(
+                """SELECT count(*),count(DISTINCT ip),count(*)-count(ip)
+                   FROM visits WHERE opened>? AND opened<=?""",
+                (start, now),
+            ).fetchone()
+            for index, count in db.execute(
+                """SELECT (opened-?-1)/?, count(*) FROM visits
+                   WHERE opened>? AND opened<=? GROUP BY 1""",
+                (start, step, start, now),
+            ):
+                trend[index] = count
+            regions = [
+                {"country": country, "views": count, "unique": ips}
+                for country, count, ips in db.execute(
+                    """SELECT country,count(*),count(DISTINCT ip) FROM visits
+                       WHERE opened>? AND opened<=? GROUP BY country
+                       ORDER BY count(*) DESC,country""",
+                    (start, now),
+                )
+            ]
+            grouped = view == "ips"
+            rows = unique + int(unknown > 0) if grouped else views
+            pages = max(1, (rows + limit - 1) // limit)
+            page = min(page, pages)
+            # The latest record supplies the region for an IP seen in several regions.
+            query = (
+                """
+                WITH ranked AS (
+                  SELECT opened,country,ip,count(*) OVER (PARTITION BY ip) AS hits,
+                         row_number() OVER (PARTITION BY ip ORDER BY opened DESC,rowid DESC) AS seq
+                  FROM visits WHERE opened>? AND opened<=?
+                )
+                SELECT opened,country,ip,hits FROM ranked WHERE seq=1
+                ORDER BY opened DESC,ip LIMIT ? OFFSET ?
+            """
+                if grouped
+                else """
+                SELECT opened,country,ip,1 FROM visits WHERE opened>? AND opened<=?
+                ORDER BY opened DESC,rowid DESC LIMIT ? OFFSET ?
+            """
+            )
+            records = [
+                {"opened": opened, "country": country, "ip": ip, "hits": hits}
+                for opened, country, ip, hits in db.execute(
+                    query, (start, now, limit, (page - 1) * limit)
+                )
+            ]
+        return {
+            "now": now,
+            "since": since,
+            "start": start,
+            "step": step,
+            "days": days,
+            "view": view,
+            "views": views,
+            "unique": unique,
+            "total": total,
+            "processed": processed,
+            "trend": trend,
+            "regions": regions,
+            "records": records,
+            "page": page,
+            "pages": pages,
+            "rows": rows,
+        }
+
 
 def report(usage, days, limit, detail=False):
     now = int(time.time())

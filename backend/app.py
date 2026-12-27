@@ -19,6 +19,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from backend.admin import Admin
 from backend.usage import Usage
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,6 +37,7 @@ SESSION_SECONDS = 12 * 3600
 AUTH_DIR = Path(os.environ.get("RR_AUTH_DIR", STORE / "access"))
 AUTH_DB = AUTH_DIR / "devices.sqlite3"
 usage = Usage(AUTH_DIR)
+admin = Admin(AUTH_DIR, CODE)
 fails = {}
 jobs = {}
 slot = asyncio.Semaphore(1)
@@ -116,9 +118,12 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 async def guard(req: Request, call_next):
     if not req.url.path.startswith("/api/"):
         return await call_next(req)
-    if req.method not in ("GET", "HEAD") and req.headers.get("x-reelrinse") != "1":
-        return JSONResponse({"detail": "origin"}, 403)
-    resp = await call_next(req)
+    if (
+        req.method not in ("GET", "HEAD") or req.url.path.startswith("/api/admin/")
+    ) and req.headers.get("x-reelrinse") != "1":
+        resp = JSONResponse({"detail": "origin"}, 403)
+    else:
+        resp = await call_next(req)
     resp.headers["Cache-Control"] = "private, no-store"
     resp.headers["X-Content-Type-Options"] = "nosniff"
     return resp
@@ -176,6 +181,41 @@ async def chunks(req, limit):
             raise HTTPException(413, "size")
         if block:
             yield block
+
+
+@app.get("/api/admin/session")
+async def admin_session(req: Request):
+    return admin.state(req)
+
+
+@app.post("/api/admin/session")
+async def admin_login(req: Request, response: Response):
+    try:
+        async with asyncio.timeout(10):
+            payload = b"".join([block async for block in chunks(req, 1024)])
+    except TimeoutError:
+        raise HTTPException(408, "offline")
+    return await admin.login(req, response, payload)
+
+
+@app.delete("/api/admin/session")
+async def admin_logout(req: Request, response: Response):
+    return admin.logout(req, response)
+
+
+@app.get("/api/admin/report")
+async def admin_report(req: Request, days: int = 1, view: str = "ips", page: int = 1):
+    admin.require(req)
+    if (
+        days not in (1, 7, 30)
+        or view not in ("ips", "events")
+        or not 1 <= page <= 1_000_000
+    ):
+        raise HTTPException(400, "invalid")
+    try:
+        return await asyncio.to_thread(usage.dashboard, days, view, page)
+    except sqlite3.Error:
+        raise HTTPException(503, "offline")
 
 
 @app.post("/api/session")
