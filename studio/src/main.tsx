@@ -131,29 +131,46 @@ function msg(err: string, t: Translator) {
 }
 const mb = (n: number) => (n / 1e6).toFixed(1) + " MB";
 function Compare({ t }: { t: Translator }) {
-  const [split, set] = useState(45);
+  const [split, setSplit] = useState(45);
   return (
     <div className="compare">
       <div
         className="before"
-        style={{ clipPath: "inset(0 " + (100 - split) + "% 0 0)" }}
+        style={{ clipPath: `inset(0 ${100 - split}% 0 0)` }}
       />
-      <div className="handle" style={{ left: split + "%" }}>
-        <div>
-          <ChevronLeft />
-          <ChevronRight />
+      {split > 0 && split < 100 && (
+        <div className="handle" style={{ left: split + "%" }}>
+          <div>
+            <ChevronLeft />
+            <ChevronRight />
+          </div>
         </div>
-      </div>
-      <span className="stamp">{t("原片", "Before")}</span>
-      <span className="stamp after">{t("处理后", "After")}</span>
+      )}
       <input
         aria-label={t("拖动对比效果", "Slide to compare")}
+        aria-valuetext={t(`原片 ${split}%`, `${split}% original`)}
         type="range"
-        min="2"
-        max="98"
+        min="0"
+        max="100"
         value={split}
-        onChange={(e) => set(+e.target.value)}
+        onChange={(e) => setSplit(e.target.valueAsNumber)}
       />
+      <button
+        type="button"
+        className="stamp"
+        aria-pressed={split === 100}
+        onClick={() => setSplit(100)}
+      >
+        {t("原片", "Before")}
+      </button>
+      <button
+        type="button"
+        className="stamp after"
+        aria-pressed={split === 0}
+        onClick={() => setSplit(0)}
+      >
+        {t("处理后", "After")}
+      </button>
     </div>
   );
 }

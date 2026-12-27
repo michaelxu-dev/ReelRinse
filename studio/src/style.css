@@ -245,7 +245,7 @@ main {
   cursor: ew-resize;
   touch-action: pan-y;
 }
-.compare:focus-within {
+.compare:has(input:focus-visible) {
   outline: 3px solid #126f77;
   outline-offset: 3px;
 }
@@ -279,6 +279,7 @@ main {
 }
 .stamp {
   position: absolute;
+  z-index: 1;
   bottom: 14px;
   left: 14px;
   font-size: 12px;
@@ -287,6 +288,16 @@ main {
   color: white;
   border-radius: 8px;
   font-weight: 650;
+  transition: none;
+}
+.stamp::before {
+  content: "";
+  position: absolute;
+  inset: -9px -6px;
+}
+.stamp[aria-pressed="true"] {
+  background: white;
+  color: var(--ink);
 }
 .after {
   right: 14px;

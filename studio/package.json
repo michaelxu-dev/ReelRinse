@@ -5,7 +5,7 @@
   "scripts": {
     "build": "tsc --noEmit && vite build",
     "dev": "vite",
-    "test": "npm run build && node --test tests/access.mjs"
+    "test": "npm run build && node --test tests/*.mjs"
   },
   "dependencies": {
     "lucide-react": "^1.96.0",

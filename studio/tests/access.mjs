@@ -46,7 +46,7 @@ test("The family code gates uploads only", async (t) => {
   const start = page.locator(".panel .cta");
   await picker.waitFor();
   assert.equal(await dialog.count(), 0);
-  await page.locator(".sample button").tap();
+  await page.getByRole("button", { name: "先用示例试试" }).tap();
   await rect.waitFor();
   const selection = await rect.getAttribute("style");
   await start.tap();
@@ -67,7 +67,7 @@ test("The family code gates uploads only", async (t) => {
   assert.equal(uploads[0].url.searchParams.get("mode"), "box");
   assert(uploads[0].url.searchParams.has("box"));
   await page.reload();
-  await page.locator(".sample button").tap();
+  await page.getByRole("button", { name: "先用示例试试" }).tap();
   await start.tap();
   await page.locator(".panel [role=alert]").waitFor();
   assert.equal(await dialog.count(), 0);
