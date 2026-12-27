@@ -10,3 +10,14 @@ __pycache__/
 .env
 .wrangler/
 .ruff_cache/
+node_modules/
+dist/
+*.tmp
+.dev.vars*
+*.env
+*.secret
+*.log
+.runtime/
+*.local.jsonc
+*.token
+.private/

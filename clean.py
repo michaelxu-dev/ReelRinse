@@ -102,6 +102,25 @@ def note_matches(u, v, x, y):
         and np.count_nonzero(p[12:23, 2:8] > 35) >= 4
         and np.count_nonzero(p[5:15, 16:24] < -35) >= 2
         and np.count_nonzero(p[19:28, 8:19] < -35) >= 5
+        # The two narrow fringes are local. A colourful background can hit
+        # all four small windows without showing the glyph.
+        and np.count_nonzero(np.abs(p) > 35) <= 240
+        and np.count_nonzero(p[:5] > 35) <= 25
+    )
+
+
+def mark_matches(y, u, v, mark):
+    """Require the white glyph and label as well as the two coloured edges."""
+    x, z = mark["note"]
+    if not note_matches(u, v, x, z):
+        return False
+    x1, y1, x2, y2 = mark["brand"]
+    glyph = y[z - 38 : z + 18, x - 20 : x + 30]
+    label = y[y1:y2, x1:x2]
+    return (
+        np.count_nonzero(glyph > 180) >= 140
+        and np.count_nonzero(label > 180) >= 170
+        and np.count_nonzero(glyph[20:40, 29:34] > 160) >= 18
     )
 
 
@@ -113,7 +132,7 @@ def classify(data, cfg):
         x, z = mark["note"]
         scores.append(
             color_score(u, v, (x - 24, z - 42, x + 36, z + 24), limit)
-            if note_matches(u, v, x, z)
+            if mark_matches(y, u, v, mark)
             else 0
         )
     peak = max(scores)

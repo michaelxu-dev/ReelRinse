@@ -1,0 +1,9 @@
+**
+!requirements*.txt
+!clean.py
+!profiles/
+!profiles/portrait.json
+!backend/
+!backend/*.py
+!deploy/
+!deploy/Dockerfile

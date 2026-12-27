@@ -1,0 +1,864 @@
+import { useState, useRef, useEffect, type FormEvent } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  ArrowRight,
+  ArrowUpFromLine,
+  ArrowLeft,
+  ArrowUpRight,
+  Eye,
+  EyeOff,
+  LockKeyhole,
+  ShieldCheck,
+  KeyRound,
+  LogOut,
+  ChevronLeft,
+  ChevronRight,
+  Film,
+  Scan,
+  ScanLine,
+  Download,
+  Check,
+  Share,
+  Trash2,
+  LoaderCircle,
+  RefreshCw,
+  X,
+  Clock3,
+  Play,
+  Scissors,
+  Languages,
+} from "lucide-react";
+import { Editor, type Translator, type Rect, type Info } from "./Editor";
+import mark from "../../docs/assets/mark.svg";
+import example from "../../docs/assets/lighthouse.mp4";
+import "./style.css";
+
+type Job = {
+  id: string;
+  stage: string;
+  progress: number;
+  error?: string;
+  size: number;
+  duration: number;
+  trimmed: number;
+  expires: number;
+  width: number;
+  height: number;
+};
+const header = { "X-ReelRinse": "1" };
+async function api(path: string, method = "GET", body?: string) {
+  const req = await fetch("/api/" + path, {
+    method,
+    headers: header,
+    body,
+    signal: AbortSignal.timeout(15000),
+  }).catch(() => null);
+  if (!req) throw Error("offline");
+  const data = await req.json().catch(() => ({ detail: "offline" }));
+  if (!req.ok || data.detail)
+    throw Error(typeof data.detail === "string" ? data.detail : "process");
+  return data;
+}
+function msg(err: string, t: Translator) {
+  const map: Record<string, string> = {
+    code: t(
+      "访问码不对，请再试一次。",
+      "Check your access code and try again.",
+    ),
+    auth: t("登录已过期，请重新输入访问码。", "Sign in again to continue."),
+    slow: t(
+      "尝试次数过多，请 5 分钟后再试。",
+      "Too many attempts. Try again in 5 minutes.",
+    ),
+    offline: t(
+      "暂时连不上处理电脑，请确认电脑已唤醒、网络正常。",
+      "Cannot reach the processing computer. Check its connection and wake it if asleep.",
+    ),
+    origin: t("请刷新页面，再试一次。", "Reload this page and try again."),
+    format: t(
+      "无法读取这个视频。请换用 H.264 或 HEVC 编码的 MP4、MOV 文件。",
+      "Use an MP4 or MOV file with H.264 or HEVC video.",
+    ),
+    preview: t(
+      "浏览器无法预览这个视频，请换用 Safari 或 H.264 格式。",
+      "Try Safari or use an H.264 video for preview.",
+    ),
+    size: t("请选择 50 MB 以内的视频。", "Choose a video up to 50 MB."),
+    duration: t(
+      "请先把视频剪到 60 秒以内。",
+      "Please trim the clip to 60 seconds or less.",
+    ),
+    dimensions: t("仅支持 4K 以内的视频。", "Choose a video up to 4K."),
+    hdr: t(
+      "暂不支持 HDR，请导出 SDR 视频再试。",
+      "Export an SDR clip first. HDR is not supported yet.",
+    ),
+    rate: t("请选择 120 fps 以内的视频。", "Select a video up to 120 fps."),
+    manual: t(
+      "没有识别到匹配的水印，请手动框选。",
+      "No matching watermark found. Select the area manually.",
+    ),
+    box: t(
+      "请框紧水印，选区最多占画面的 20%。",
+      "Draw a tighter box covering up to 20% of the frame.",
+    ),
+    busy: t(
+      "处理队列已满，请稍后重试。",
+      "The queue is full. Try again shortly.",
+    ),
+    expired: t(
+      "文件已过期或已删除，请重新选择视频。",
+      "This file expired or was deleted. Choose a clip again.",
+    ),
+    process: t(
+      "处理没有完成，请换一个视频再试。",
+      "Processing failed. Please try another clip.",
+    ),
+    share: t(
+      "请下载视频，再从文件中分享。",
+      "Download the clip first and share it from Files.",
+    ),
+  };
+  return map[err] || map.process;
+}
+const mb = (n: number) => (n / 1e6).toFixed(1) + " MB";
+function Compare({ t }: { t: Translator }) {
+  const [split, set] = useState(45);
+  return (
+    <div className="compare">
+      <div
+        className="before"
+        style={{ clipPath: "inset(0 " + (100 - split) + "% 0 0)" }}
+      />
+      <div className="handle" style={{ left: split + "%" }}>
+        <div>
+          <ChevronLeft />
+          <ChevronRight />
+        </div>
+      </div>
+      <span className="stamp">{t("原片", "Before")}</span>
+      <span className="stamp after">{t("处理后", "After")}</span>
+      <input
+        aria-label={t("拖动对比效果", "Slide to compare")}
+        type="range"
+        min="2"
+        max="98"
+        value={split}
+        onChange={(e) => set(+e.target.value)}
+      />
+    </div>
+  );
+}
+
+function App() {
+  const [en, lang] = useState(localStorage.rrLang === "en");
+  const t: Translator = (cn, english) => (en ? english : cn);
+  const [session, auth] = useState<"loading" | "guest" | "in">("loading");
+  const [offline, setOffline] = useState(false);
+  const [error, setError] = useState("");
+  const [show, see] = useState(false);
+  const [loading, wait] = useState(false);
+  const [f, file] = useState<File | null>(null);
+  const [url, src] = useState("");
+  const [info, meta] = useState<Info | null>(null);
+  const [box, select] = useState<Rect | null>(null);
+  const [manual, mode] = useState(true);
+  const [trim, cut] = useState(false);
+  const [drag, over] = useState(false);
+  const [job, result] = useState<Job | null>(null);
+  const [percent, upload] = useState<number | null>(null);
+  const [now, tick] = useState(Date.now());
+  const [shareFile, prepare] = useState<File | null>(null);
+  const xhr = useRef<XMLHttpRequest | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const forceManual = useRef(false);
+  const uploadId = useRef("");
+  const done = job?.stage === "done",
+    failed = job?.stage === "failed";
+  const active = !!job && !done && !failed;
+  const path = job ? "jobs/" + job.id : "";
+  const output = "/api/" + path + "/file";
+  function reset() {
+    forceManual.current = false;
+    result(null);
+    file(null);
+    src("");
+    select(null);
+    meta(null);
+    cut(false);
+    mode(true);
+    setError("");
+    upload(null);
+    prepare(null);
+  }
+  function fault(e: unknown) {
+    const text = e instanceof Error ? e.message : "offline";
+    if (text === "auth") {
+      reset();
+      auth("guest");
+    }
+    if (text === "expired") reset();
+    setOffline(text === "offline");
+    setError(text);
+  }
+  async function check() {
+    wait(true);
+    try {
+      const data = await api("session");
+      auth(data.authenticated ? "in" : "guest");
+      if (data.authenticated) result((await api("jobs"))[0] || null);
+      setOffline(false);
+      setError("");
+    } catch (e) {
+      auth("guest");
+      fault(e);
+    } finally {
+      wait(false);
+    }
+  }
+  useEffect(() => {
+    check();
+  }, []);
+  useEffect(() => {
+    document.documentElement.lang = en ? "en" : "zh-Hans";
+    document.title = en
+      ? "ReelRinse · Video watermark remover"
+      : "ReelRinse · 视频去水印";
+    localStorage.rrLang = en ? "en" : "zh";
+  }, [en]);
+  useEffect(
+    () => () => {
+      if (url) URL.revokeObjectURL(url);
+    },
+    [url],
+  );
+  useEffect(() => {
+    if (!active) return;
+    let stale = false,
+      timer: number;
+    async function poll() {
+      try {
+        const next = await api(path);
+        if (stale) return;
+        result(next);
+        setOffline(false);
+        setError("");
+        if (next.stage === "failed" && next.error === "manual") mode(true);
+      } catch (e) {
+        if (!stale) fault(e);
+      }
+      if (!stale) timer = window.setTimeout(poll, offline ? 4500 : 1250);
+    }
+    timer = window.setTimeout(poll, 900);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  }, [path, active, offline]);
+  useEffect(() => {
+    if (!job?.expires) return;
+    const expires = job.expires;
+    function clock() {
+      tick(Date.now());
+      if (Date.now() >= expires * 1000) {
+        result(null);
+        setError("expired");
+        prepare(null);
+        forceManual.current = manual;
+      }
+    }
+    clock();
+    const timer = setInterval(clock, 5000);
+    return () => clearInterval(timer);
+  }, [job?.expires]);
+  async function login(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = e.currentTarget;
+    wait(true);
+    try {
+      await api(
+        "session",
+        "POST",
+        String(new FormData(form).get("pass") || "")
+          .trim()
+          .toLowerCase(),
+      );
+      form.reset();
+      auth("in");
+      setOffline(false);
+      setError("");
+      see(false);
+    } catch (err) {
+      fault(err);
+    } finally {
+      wait(false);
+    }
+  }
+  async function leave() {
+    try {
+      await api("session", "DELETE");
+      reset();
+      auth("guest");
+    } catch (e) {
+      fault(e);
+    }
+  }
+  async function discard(again = false) {
+    if (xhr.current) {
+      await cancelUpload();
+      return;
+    }
+    try {
+      if (job) await api(path, "DELETE");
+      if (again && f) {
+        forceManual.current = manual || job?.error === "manual";
+        result(null);
+        setError("");
+        prepare(null);
+      } else reset();
+    } catch (e) {
+      fault(e);
+    }
+  }
+  function choose(v: File, sample = false) {
+    reset();
+    if (
+      !v.size ||
+      (!/\.(mp4|mov|m4v)$/i.test(v.name) &&
+        !["video/mp4", "video/quicktime"].includes(v.type))
+    ) {
+      setError("format");
+      return;
+    }
+    if (v.size > 50_000_000) {
+      setError("size");
+      return;
+    }
+    file(v);
+    src(URL.createObjectURL(v));
+    if (sample) select([272 / 1152, 116 / 720, 214 / 1152, 44 / 720]);
+  }
+  function report(m: Info) {
+    if (!m.w || !m.h || !Number.isFinite(m.seconds)) {
+      setError("preview");
+      return;
+    }
+    if (m.seconds > 60.05) {
+      setError("duration");
+      return;
+    }
+    meta(m);
+    mode(forceManual.current || Math.abs(m.w / m.h - 9 / 16) > 0.025);
+  }
+  async function demo() {
+    wait(true);
+    try {
+      const res = await fetch(example);
+      if (!res.ok) throw Error("offline");
+      choose(
+        new File([await res.blob()], "Lighthouse.mp4", { type: "video/mp4" }),
+        true,
+      );
+    } catch (e) {
+      fault(e);
+    } finally {
+      wait(false);
+    }
+  }
+  async function cancelUpload() {
+    if (!xhr.current) return;
+    wait(true);
+    const cancelled = uploadId.current;
+    xhr.current.abort();
+    await new Promise((r) => setTimeout(r, 350));
+    try {
+      const pending = await api("jobs");
+      if (pending[0]?.upload === cancelled)
+        await api("jobs/" + pending[0].id, "DELETE");
+    } catch (e) {
+      if ((e as Error).message !== "expired") fault(e);
+    } finally {
+      wait(false);
+    }
+  }
+  function start() {
+    if (!f || !info || xhr.current || loading) return;
+    setError("");
+    upload(0);
+    const req = (xhr.current = new XMLHttpRequest());
+    const params = new URLSearchParams({
+      mode: manual ? "box" : "auto",
+      trim: String(trim),
+    });
+    if (manual && box) params.set("box", box.join(","));
+    req.open("POST", "/api/jobs?" + params);
+    req.setRequestHeader("X-ReelRinse", "1");
+    uploadId.current = crypto.randomUUID();
+    req.setRequestHeader("X-RR-Upload", uploadId.current);
+    req.responseType = "json";
+    req.timeout = 245000;
+    req.upload.onprogress = (e) => {
+      if (e.lengthComputable) upload(Math.floor((e.loaded / e.total) * 100));
+    };
+    req.onload = () => {
+      if (req.status === 202 && req.response?.id) {
+        result(req.response);
+        setOffline(false);
+      } else if (req.status === 409) {
+        api("jobs")
+          .then((jobs) => {
+            if (jobs[0]) {
+              file(null);
+              src("");
+              result(jobs[0]);
+            } else setError("busy");
+          })
+          .catch(fault);
+      } else fault(Error(req.response?.detail || "offline"));
+    };
+    req.onerror = req.ontimeout = () => fault(Error("offline"));
+    req.onloadend = () => {
+      xhr.current = null;
+      upload(null);
+    };
+    req.send(f);
+  }
+  async function share() {
+    if (shareFile) {
+      try {
+        await navigator.share({ files: [shareFile] });
+      } catch (e) {
+        if ((e as Error).name !== "AbortError") setError("share");
+      }
+      return;
+    }
+    wait(true);
+    try {
+      const res = await fetch(output);
+      if (!res.ok) throw Error("share");
+      const v = new File([await res.blob()], "ReelRinse.mp4", {
+        type: "video/mp4",
+      });
+      if (!navigator.canShare?.({ files: [v] })) throw Error("share");
+      prepare(v);
+    } catch (e) {
+      fault(e);
+    } finally {
+      wait(false);
+    }
+  }
+  const stages: Record<string, string> = {
+    uploading: t("正在上传", "Uploading"),
+    queued: t("正在排队", "In queue"),
+    checking: t("检查视频", "Checking video"),
+    preparing: t("准备视频", "Preparing clip"),
+    detecting: t("定位水印", "Locating marks"),
+    repairing: t("修复画面", "Repairing frames"),
+    verifying: t("检查成片", "Checking output"),
+    verified: t("正在打包", "Finishing up"),
+  };
+  const problem = error || job?.error || "";
+  const warn = problem ? <div role="alert">{msg(problem, t)}</div> : null;
+  const loadingIcon = <LoaderCircle className="spin" />;
+  const logged = session === "in";
+  const tooBig = box && box[2] * box[3] > 0.2;
+  const canAuto = info && Math.abs(info.w / info.h - 9 / 16) <= 0.025;
+  const valid =
+    !!info &&
+    (!manual ||
+      (box && !tooBig && box[2] * info.w >= 4 && box[3] * info.h >= 4));
+  const content = () => {
+    if (session === "loading")
+      return <div className="center">{loadingIcon}</div>;
+    if (!logged)
+      return (
+        <div className="front">
+          <section className="intro">
+            <div className="kicker">
+              <span /> {t("视频去水印", "Video watermark remover")}
+            </div>
+            <h1>
+              {t("留住画面，", "Keep the scene.")}
+              <br />
+              <em>{t("去掉水印。", "Lose the mark.")}</em>
+            </h1>
+            <Compare t={t} />
+            <p className="sub center">
+              <ChevronLeft />
+              {t("左右拖动，看看修复效果", "Slide to compare the results")}
+              <ChevronRight />
+            </p>
+          </section>
+          <form className="card access" onSubmit={login}>
+            <div className="tile">
+              <KeyRound />
+            </div>
+            <h2>{t("进入工作台", "Open studio")}</h2>
+            <p>
+              {t(
+                "输入家庭访问码，开始处理视频。",
+                "Use your family code to edit a video.",
+              )}
+            </p>
+            <label htmlFor="pass">
+              {t("家庭访问码", "Family access code")}
+            </label>
+            <div className="password">
+              <input
+                id="pass"
+                type={show ? "text" : "password"}
+                autoCapitalize="none"
+                spellCheck={false}
+                required
+                autoComplete="current-password"
+                name="pass"
+                placeholder={t("输入访问码", "Enter code")}
+                maxLength={128}
+              />
+              <button
+                type="button"
+                aria-label={t("显示或隐藏访问码", "Show or hide code")}
+                onClick={() => see(!show)}
+              >
+                {show ? <EyeOff /> : <Eye />}
+              </button>
+            </div>
+            {warn}
+            <button className="cta" disabled={loading}>
+              {t("进入工作台", "Enter studio")}
+              {loading ? loadingIcon : <ArrowRight />}
+            </button>
+            {offline && (
+              <button className="link center" type="button" onClick={check}>
+                <RefreshCw />
+                {t("重新连接", "Reconnect")}
+              </button>
+            )}
+            <div className="hint">
+              <LockKeyhole />
+              {t("仅限家庭成员使用", "Private family access")}
+            </div>
+          </form>
+        </div>
+      );
+    if (active || percent !== null) {
+      const p = percent ?? job?.progress ?? 0;
+      return (
+        <section className="card progress">
+          <div className="tile">{loadingIcon}</div>
+          <h2>{percent !== null ? stages.uploading : stages[job!.stage]}</h2>
+          <strong>{p}%</strong>
+          <progress value={p} max={100} />
+          <p>
+            {percent !== null
+              ? t(
+                  "上传完成前，请保持本页打开。",
+                  "Keep this page open until upload finishes.",
+                )
+              : t(
+                  "处理完成后，可以在这个浏览器查看和下载。",
+                  "Return in this browser to see and download your result.",
+                )}
+          </p>
+          {warn}
+          <button className="link center" onClick={() => discard()}>
+            <X />
+            {t("取消任务", "Cancel task")}
+          </button>
+        </section>
+      );
+    }
+    if (done && job)
+      return (
+        <div className="desk">
+          <div className="workspace">
+            <video
+              className="output"
+              src={output + "?preview=1#t=0.001"}
+              playsInline
+              controls
+              preload="metadata"
+            />
+          </div>
+          <section className="card panel">
+            <div className="tile good">
+              <Check />
+            </div>
+            <h2>{t("处理完成", "Your clip is ready")}</h2>
+            <p>
+              {job.width} × {job.height} · {job.duration} s · {mb(job.size)}
+            </p>
+            <p>
+              {job.trimmed
+                ? t("已剪掉片尾 ", "Trimmed ") +
+                  job.trimmed +
+                  t(" 秒", " s from the end")
+                : t("已保留片尾", "Ending preserved")}
+            </p>
+            <a className="cta" href={output} download>
+              <Download />
+              {t("下载视频", "Download MP4")}
+            </a>
+            {typeof navigator.share === "function" && (
+              <button
+                className="outline full"
+                onClick={share}
+                disabled={loading}
+              >
+                {loading ? loadingIcon : <Share />}
+                {shareFile
+                  ? t("打开分享菜单", "Open share sheet")
+                  : t("准备分享或存到相册", "Prepare to share or save")}
+              </button>
+            )}
+            <div className="hint">
+              <Clock3 />
+              {Math.max(1, Math.ceil((job.expires - now / 1000) / 60))}
+              {t(" 分钟后自动删除", " min until deletion")}
+            </div>
+            {warn}
+            <button className="link center" onClick={() => discard()}>
+              <Trash2 />
+              {t("删除成片，继续处理", "Delete result and start over")}
+            </button>
+          </section>
+        </div>
+      );
+    if (failed)
+      return (
+        <section className="card progress">
+          <h2>{t("需要调整一下", "Try a different selection")}</h2>
+          {warn}
+          <button className="cta" onClick={() => discard(true)}>
+            <ArrowLeft />
+            {f
+              ? t("返回调整", "Back to editor")
+              : t("重新选择视频", "Choose another clip")}
+          </button>
+        </section>
+      );
+    if (!f)
+      return (
+        <section className="start">
+          <div className="kicker">
+            <span /> {t("视频工作台", "Video studio")}
+          </div>
+          <h1>{t("选择要处理的视频", "Choose a clip")}</h1>
+          <div className="card grid">
+            <div
+              className={"drop" + (drag ? " over" : "")}
+              onDragOver={(e) => {
+                e.preventDefault();
+                over(true);
+              }}
+              onDragLeave={() => over(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                over(false);
+                if (e.dataTransfer.files[0]) choose(e.dataTransfer.files[0]);
+              }}
+            >
+              <div className="tile">
+                <ArrowUpFromLine />
+              </div>
+              <button className="cta" onClick={() => input.current?.click()}>
+                <Film />
+                {t("选择视频", "Select video")}
+              </button>
+              <input
+                hidden
+                ref={input}
+                type="file"
+                accept=".mov,.mp4,.m4v,video/mp4,video/quicktime"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) choose(f);
+                  e.target.value = "";
+                }}
+              />
+              <p>{t("也可以拖放到这里", "Or drop your clip here")}</p>
+              <div className="sub">
+                MP4 / MOV · 50 MB · {t("最长 60 秒", "60 s max")}
+              </div>
+            </div>
+            <div className="sample">
+              <Compare t={t} />
+              <button
+                className="outline full"
+                onClick={demo}
+                disabled={loading}
+              >
+                {loading ? loadingIcon : <Play />}
+                {t("先用示例试试", "Try a sample clip")}
+                <ArrowUpRight />
+              </button>
+            </div>
+          </div>
+          {warn}
+          <div className="hint">
+            <ShieldCheck />
+            {t(
+              "确认选区后才上传，成片 30 分钟后自动删除。",
+              "Upload starts after you confirm. Results expire after 30 minutes.",
+            )}
+          </div>
+        </section>
+      );
+    return (
+      <div className="desk">
+        <div className="workspace">
+          <button className="back" onClick={() => reset()}>
+            <ArrowLeft />
+            {t("更换视频", "Change video")}
+          </button>
+          <Editor
+            key={url}
+            url={url}
+            t={t}
+            box={box}
+            update={select}
+            manual={manual}
+            onInfo={report}
+            onFail={() => setError("preview")}
+          />
+          <p className="caption">
+            {info && (
+              <span>
+                {info.w} × {info.h} · {info.seconds.toFixed(1)} s ·{" "}
+              </span>
+            )}
+            {mb(f.size)}
+          </p>
+        </div>
+        <section className="card panel">
+          <h2>{t("去除水印", "Remove watermark")}</h2>
+          <div className="seg">
+            <button className={manual ? "on" : ""} onClick={() => mode(true)}>
+              <Scan />
+              {t("手动框选", "Manual")}
+            </button>
+            <button
+              className={!manual ? "on" : ""}
+              disabled={!canAuto}
+              onClick={() => mode(false)}
+            >
+              <ScanLine />
+              {t("自动识别", "Auto")}
+            </button>
+          </div>
+          {manual ? (
+            <>
+              <p>
+                {t(
+                  "在画面上拖动，框住固定水印。拖动边角调整大小。",
+                  "Draw around a fixed watermark. Drag a corner to resize.",
+                )}
+              </p>
+              <div className="row">
+                <span>
+                  {box && info
+                    ? Math.round(box[2] * info.w) +
+                      " × " +
+                      Math.round(box[3] * info.h) +
+                      " px"
+                    : t("尚未框选", "No selection")}
+                </span>
+                <button
+                  className="link"
+                  disabled={!box}
+                  onClick={() => select(null)}
+                >
+                  {t("清除选区", "Clear")}
+                </button>
+              </div>
+              {tooBig && <div role="alert">{msg("box", t)}</div>}
+              {!canAuto && (
+                <p className="sub">
+                  {t(
+                    "自动识别仅适用于 9∶16 竖屏。",
+                    "Auto is available for 9:16 portrait video.",
+                  )}
+                </p>
+              )}
+            </>
+          ) : (
+            <p>
+              {t(
+                "适用于水印在左侧中部和右下角交替出现的 TikTok 竖屏视频。",
+                "For portrait TikTok clips with a mark that moves between mid-left and lower right.",
+              )}
+            </p>
+          )}
+          {canAuto && (
+            <label className="cut">
+              <Scissors />
+              {t("剪掉识别到的 TikTok 片尾", "Trim detected TikTok outro")}
+              <input
+                type="checkbox"
+                checked={trim}
+                onChange={(e) => cut(e.target.checked)}
+              />
+            </label>
+          )}
+          {warn}
+          <button
+            className="cta"
+            onClick={start}
+            disabled={!valid || loading || error === "preview"}
+          >
+            {t("上传并处理", "Upload & process")}
+            <ArrowRight />
+          </button>
+          <div className="hint">
+            MP4 · {t("最高 1080p", "Up to 1080p")} · 30 fps
+          </div>
+        </section>
+      </div>
+    );
+  };
+  return (
+    <div className="shell">
+      <header>
+        <div className="brand">
+          <img src={mark} alt="" />
+          ReelRinse
+        </div>
+        <div className="nav">
+          <span className={offline ? "offline" : "online"}>
+            <i />
+            {offline
+              ? t("电脑离线", "Offline")
+              : session === "loading"
+                ? t("连接中", "Connecting")
+                : t("服务在线", "Online")}
+          </span>
+          <button onClick={() => lang(!en)}>
+            <Languages />
+            {en ? "中文" : "EN"}
+          </button>
+          {logged && (
+            <button
+              disabled={!!job || percent !== null || loading}
+              onClick={leave}
+              title={t("退出登录", "Sign out")}
+              aria-label={t("退出登录", "Sign out")}
+            >
+              <LogOut />
+            </button>
+          )}
+        </div>
+      </header>
+      <main>{content()}</main>
+      <footer>
+        <span>ReelRinse</span>
+        <span>
+          {t(
+            "仅处理你拥有或已获授权的视频",
+            "Only edit clips you own or have permission to use.",
+          )}
+        </span>
+      </footer>
+    </div>
+  );
+}
+createRoot(document.getElementById("root")!).render(<App />);

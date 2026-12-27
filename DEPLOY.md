@@ -1,6 +1,8 @@
 # Publish the static demo
 
-The website is ready to serve from `docs/`. It uses relative asset URLs. The Python CLI is for a local terminal. There are no upload endpoints, Workers, secrets, databases or tunnels to configure.
+For the private upload service see [Studio](STUDIO.md).
+
+The static demo is ready to serve from `docs/`. It uses relative asset URLs. The Python CLI is for a local terminal. There are no upload endpoints, Workers, secrets, databases or tunnels to configure.
 
 ## Cloudflare Pages
 

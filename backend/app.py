@@ -1,0 +1,320 @@
+"""Family web app. Run a single ASGI worker. Only bind to loopback or an isolated network."""
+
+import asyncio
+import json
+import math
+import os
+import secrets
+import shutil
+import signal
+import sys
+import tempfile
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+ROOT = Path(__file__).resolve().parents[1]
+STORE = Path(
+    os.environ.get("RR_STORAGE", Path(tempfile.gettempdir()) / "reelrinse-jobs")
+)
+CODE = Path(os.environ["RR_KEY_FILE"]).read_bytes().strip()
+if len(CODE) < 16:
+    raise RuntimeError("Generate a random family key of at least 16 characters")
+CAP = 50_000_000
+TTL = 30 * 60
+COOKIE = "__Host-reelrinse"
+sessions = {}
+fails = {}
+jobs = {}
+slot = asyncio.Semaphore(1)
+
+
+def remove(j):
+    jobs.pop(j["id"], None)
+    shutil.rmtree(j["dir"], ignore_errors=True)
+
+
+def cleanup():
+    now = time.time()
+    for d in [sessions, fails]:
+        for k, v in list(d.items()):
+            if v[0] < now:
+                d.pop(k, None)
+    for j in list(jobs.values()):
+        if j.get("expires", now + 1) <= now:
+            remove(j)
+
+
+async def sweep():
+    while True:
+        await asyncio.sleep(20)
+        cleanup()
+
+
+@asynccontextmanager
+async def lifespan(app):
+    STORE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if STORE.is_symlink() or STORE.stat().st_uid != os.getuid():
+        raise RuntimeError("Unsafe storage directory")
+    STORE.chmod(0o700)
+    for folder in STORE.glob("rr-*"):
+        if folder.is_dir() and not folder.is_symlink():
+            shutil.rmtree(folder)
+    task = asyncio.create_task(sweep())
+    yield
+    task.cancel()
+    await asyncio.gather(
+        *(stop(j) for j in list(jobs.values())), task, return_exceptions=True
+    )
+
+
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.middleware("http")
+async def guard(req: Request, call_next):
+    if not req.url.path.startswith("/api/"):
+        return await call_next(req)
+    if req.method not in ("GET", "HEAD") and req.headers.get("x-reelrinse") != "1":
+        return JSONResponse({"detail": "origin"}, 403)
+    resp = await call_next(req)
+    resp.headers["Cache-Control"] = "private, no-store"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    return resp
+
+
+def owner(req, required=True):
+    s = sessions.get(req.cookies.get(COOKIE))
+    if s and s[0] > time.time():
+        return s[1]
+    if required:
+        raise HTTPException(401, "auth")
+
+
+@app.get("/api/session")
+async def session(req: Request):
+    return {"authenticated": bool(owner(req, False))}
+
+
+async def chunks(req, limit):
+    n = req.headers.get("content-length")
+    if n and (not n.isdecimal() or len(n) > 12 or int(n) > limit):
+        raise HTTPException(413, "size")
+    size = 0
+    async for block in req.stream():
+        size += len(block)
+        if size > limit:
+            raise HTTPException(413, "size")
+        if block:
+            yield block
+
+
+@app.post("/api/session")
+async def login(req: Request, response: Response):
+    cleanup()
+    ip = req.headers.get("x-rr-client", "local")
+    try:
+        async with asyncio.timeout(15):
+            code = b"".join([b async for b in chunks(req, 128)]).strip()
+    except TimeoutError:
+        raise HTTPException(408, "offline")
+    expiry, n = fails.get(ip, (time.time() + 300, 0))
+    if n >= 10 or len(fails) > 2000:
+        raise HTTPException(429, "slow")
+    if not secrets.compare_digest(CODE, code):
+        fails[ip] = (expiry, n + 1)
+        raise HTTPException(401, "code")
+    fails.pop(ip, None)
+    sid = secrets.token_urlsafe(32)
+    sessions[sid] = (time.time() + 604800, secrets.token_hex(16))
+    response.set_cookie(
+        COOKIE,
+        sid,
+        max_age=604800,
+        secure=True,
+        httponly=True,
+        samesite="strict",
+        path="/",
+    )
+    return {"authenticated": True}
+
+
+@app.delete("/api/session")
+async def logout(req: Request, response: Response):
+    uid = owner(req)
+    sessions.pop(req.cookies.get(COOKIE), None)
+    response.delete_cookie(
+        COOKIE, path="/", secure=True, httponly=True, samesite="strict"
+    )
+    await asyncio.gather(*(stop(j) for j in list(jobs.values()) if j["owner"] == uid))
+    return {"authenticated": False}
+
+
+def options(mode, box, trim):
+    if mode == "auto":
+        return {"mode": mode, "trim": trim}
+    try:
+        x, y, w, h = map(float, box.split(","))
+        if (
+            mode != "box"
+            or not all(math.isfinite(a) and 0 <= a <= 1 for a in (x, y, w, h))
+            or x + w > 1.000001
+            or y + h > 1.000001
+            or not 0 < w * h <= 0.2
+        ):
+            raise ValueError
+    except (ValueError, TypeError):
+        raise HTTPException(400, "box")
+    return {"mode": mode, "box": [x, y, w, h], "trim": trim}
+
+
+async def process(j, opts):
+    proc = None
+    try:
+        async with slot, asyncio.timeout(480):
+            j["stage"] = "checking"
+            env = {
+                "PATH": os.environ["PATH"],
+                "PYTHONPATH": str(ROOT),
+                "HOME": str(j["dir"]),
+                "OPENBLAS_NUM_THREADS": "1",
+                "OMP_NUM_THREADS": "1",
+                "PYTHONDONTWRITEBYTECODE": "1",
+            }
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-m",
+                "backend.video",
+                json.dumps(opts),
+                cwd=j["dir"],
+                env=env,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            async for line in proc.stdout:
+                j.update(json.loads(line))
+            if await proc.wait() or j["stage"] != "verified":
+                j.update(stage="failed", error=j.get("error", "process"))
+            else:
+                j.update(stage="done", progress=100)
+    except asyncio.CancelledError:
+        j.update(stage="failed", error="cancel")
+        raise
+    except (OSError, ValueError, TimeoutError, RuntimeError):
+        j.update(stage="failed", error="process")
+    finally:
+        if proc and proc.returncode is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            await proc.wait()
+        for path in j["dir"].glob("*"):
+            if path.is_file() and (path.name != "result.mp4" or j["stage"] != "done"):
+                path.unlink(missing_ok=True)
+        j["expires"] = int(time.time()) + TTL
+
+
+async def stop(j):
+    task = j.get("task")
+    if task and not task.done():
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    remove(j)
+
+
+def public(j):
+    return {k: v for k, v in j.items() if k not in ("owner", "dir", "task")}
+
+
+def mine(req, jid):
+    uid = owner(req)
+    cleanup()
+    j = jobs.get(jid)
+    if not j or j["owner"] != uid:
+        raise HTTPException(404, "expired")
+    return j
+
+
+@app.post("/api/jobs", status_code=202)
+async def create(req: Request, mode: str = "auto", box: str = "", trim: bool = False):
+    uid = owner(req)
+    opts = options(mode, box, trim)
+    cleanup()
+    if len(jobs) >= 8 or any(j["owner"] == uid for j in jobs.values()):
+        raise HTTPException(409, "busy")
+    if shutil.disk_usage(STORE).free < 800_000_000:
+        raise HTTPException(409, "busy")
+    jid = secrets.token_hex(16)
+    j = jobs[jid] = {
+        "id": jid,
+        "owner": uid,
+        "upload": req.headers.get("x-rr-upload", "")[:40],
+        "dir": Path(tempfile.mkdtemp(prefix="rr-", dir=STORE)),
+        "stage": "uploading",
+        "progress": 0,
+    }
+    try:
+        path = j["dir"] / "input.mov"
+        async with asyncio.timeout(240):
+            with path.open("xb") as out:
+                async for block in chunks(req, CAP):
+                    if jid not in jobs:
+                        raise HTTPException(409, "cancel")
+                    out.write(block)
+        with path.open("rb") as src:
+            if src.read(12)[4:8] not in (b"ftyp", b"wide", b"mdat", b"moov", b"free"):
+                raise HTTPException(400, "format")
+        if jid not in jobs:
+            raise HTTPException(409, "cancel")
+        j["stage"] = "queued"
+        j["task"] = asyncio.create_task(process(j, opts))
+        return public(j)
+    except TimeoutError:
+        remove(j)
+        raise HTTPException(408, "offline")
+    except BaseException:
+        remove(j)
+        raise
+
+
+@app.get("/api/jobs")
+async def current(req: Request):
+    uid = owner(req)
+    cleanup()
+    return [public(j) for j in reversed(list(jobs.values())) if j["owner"] == uid]
+
+
+@app.get("/api/jobs/{jid}")
+async def status(req: Request, jid: str):
+    return public(mine(req, jid))
+
+
+@app.delete("/api/jobs/{jid}")
+async def discard(req: Request, jid: str):
+    await stop(mine(req, jid))
+    return {"deleted": True}
+
+
+@app.api_route("/api/jobs/{jid}/file", methods=["GET", "HEAD"])
+async def media(req: Request, jid: str, preview: bool = False):
+    j = mine(req, jid)
+    if "," in req.headers.get("range", ""):
+        raise HTTPException(416, "range")
+    if j["stage"] != "done":
+        raise HTTPException(409, "busy")
+    return FileResponse(
+        j["dir"] / "result.mp4",
+        media_type="video/mp4",
+        filename="ReelRinse-" + jid[:6] + ".mp4",
+        content_disposition_type="inline" if preview else "attachment",
+    )
+
+
+if (ROOT / "studio/dist").exists():
+    app.mount("/", StaticFiles(directory=ROOT / "studio/dist", html=True))

@@ -1,0 +1,55 @@
+name: reelrinse
+services:
+  processor:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    init: true
+    ports:
+      - "127.0.0.1:3003:3003"
+    environment:
+      RR_KEY_FILE: /run/secrets/family
+      RR_STORAGE: /tmp/reelrinse-jobs
+    secrets:
+      - family
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:3003/api/session',timeout=3)"]
+      interval: 15s
+      timeout: 6s
+      retries: 4
+      start_period: 10s
+    read_only: true
+    tmpfs:
+      - /tmp:size=2048m,mode=1777,noexec,nosuid,nodev
+    cpus: 4
+    mem_limit: 4g
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    logging:
+      options: {max-size: 5m, max-file: "2"}
+  tunnel:
+    image: cloudflare/cloudflared:2026.12.2
+    profiles: ["online"]
+    depends_on:
+      processor:
+        condition: service_healthy
+        restart: true
+    network_mode: service:processor
+    command: ["tunnel", "--no-autoupdate", "run", "--token-file", "/run/secrets/tunnel"]
+    secrets:
+      - tunnel
+    read_only: true
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      options: {max-size: 5m, max-file: "2"}
+secrets:
+  family:
+    file: ./.private/family.secret
+  tunnel:
+    file: ./.private/tunnel.token

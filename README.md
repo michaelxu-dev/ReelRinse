@@ -1,12 +1,12 @@
 # ReelRinse · 帧干净
 
-Repair a watermark on a video you own, locally. ReelRinse uses OpenCV to estimate the area under an overlay from nearby pixels and FFmpeg to produce an MP4. No AI weights, account or upload service.
+Repair a watermark on a video you own, locally. ReelRinse uses OpenCV to estimate the area under an overlay from nearby pixels and FFmpeg to produce an MP4. The command-line tool runs offline without an account.
 
 **[Try the comparison](https://michaelxu-dev.github.io/ReelRinse/)** · [中文说明](README.zh-CN.md) · [Download v1.0.0](https://github.com/michaelxu-dev/ReelRinse/archive/refs/tags/v1.0.0.zip)
 
 [![Original lighthouse clip with SAMPLE on the left and the processed frame on the right](docs/assets/compare.jpg)](https://michaelxu-dev.github.io/ReelRinse/)
 
-This is a small Python command-line tool. The website plays a recorded example. Your own videos are processed on your machine. Use footage you own or have permission to edit.
+The public demo plays a recorded example. The optional [private web studio](STUDIO.md) supports uploads, touch selection, job progress and downloads through your own server. Use footage you own or have permission to edit.
 
 ## Reproduce the demo
 

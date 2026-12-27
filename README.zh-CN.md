@@ -2,7 +2,7 @@
 
 [打开对比演示](https://michaelxu-dev.github.io/ReelRinse/?lang=zh) · [下载 v1.0.0 源码](https://github.com/michaelxu-dev/ReelRinse/archive/refs/tags/v1.0.0.zip) · [English](README.md)
 
-帧干净是一个在电脑上运行的 Python 视频工具，用 OpenCV 估算水印遮挡的区域，用 FFmpeg 输出 MP4。安装完成后可离线使用，无需 AI 模型。网页播放的是预先处理好的演示，不接收视频上传。请只处理自己拥有或获准编辑的素材。
+帧干净是一个在电脑上运行的 Python 视频工具，用 OpenCV 估算水印遮挡的区域，用 FFmpeg 输出 MP4。安装完成后可离线使用，无需 AI 模型。公开演示页只播放预先处理好的示例。另有可自行部署的[家庭工作台](STUDIO.md)，支持上传、触摸框选、自动识别、进度显示和下载。请只处理自己拥有或获准编辑的素材。
 
 ## 用自带示例试一次
 

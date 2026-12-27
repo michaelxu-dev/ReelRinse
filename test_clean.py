@@ -46,6 +46,14 @@ class Rules(unittest.TestCase):
         v[248:255, 27:31] = 240
         self.assertFalse(clean.note_matches(u, v, 39, 497))
 
+    def test_colourful_background(self):
+        # Blocks of colour can match all four edge tests without a logo.
+        u = np.full((512, 288), 128, np.uint8)
+        v = u.copy()
+        u[229:257, 9:24] = 200
+        v[229:257, 24:34] = 200
+        self.assertFalse(clean.note_matches(u, v, 39, 497))
+
     def test_region_bounds(self):
         for rect in ((-1, 0, 1, 1), (0, 0, 201, 2), (0, 0, 0, 12), (0, 0, 200, 100)):
             with self.assertRaises(ValueError):
