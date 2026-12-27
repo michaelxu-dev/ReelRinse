@@ -21,7 +21,10 @@ class Family(unittest.TestCase):
         key = folder / "access"
         key.write_text(cls.secret)
         with patch.dict(
-            os.environ, RR_KEY_FILE=str(key), RR_STORAGE=str(folder / "jobs")
+            os.environ,
+            RR_KEY_FILE=str(key),
+            RR_STORAGE=str(folder / "jobs"),
+            RR_AUTH_DIR=str(folder / "device-data"),
         ):
             from backend import app
         if app.STORE != folder / "jobs":
@@ -36,7 +39,6 @@ class Family(unittest.TestCase):
         )
 
     def setUp(self):
-        self.api.sessions.clear()
         self.api.fails.clear()
         self.api.jobs.clear()
         self.client1 = self.enterContext(self.client())
@@ -46,7 +48,7 @@ class Family(unittest.TestCase):
         login = c.post("/api/session", content=self.secret)
         self.assertEqual(login.status_code, 200)
         cookie = login.headers["set-cookie"].lower()
-        for attr in ("secure", "httponly", "samesite=strict"):
+        for attr in ("secure", "httponly", "samesite=strict", "max-age=7776000"):
             self.assertIn(attr, cookie)
 
     def test_authorization(self):
@@ -64,6 +66,47 @@ class Family(unittest.TestCase):
         self.assertEqual(
             self.client1.post("/api/session", content="wrong").status_code, 429
         )
+
+    def test_remembered_device_survives_restart(self):
+        api = self.api
+        token = self.client1.cookies.get(api.COOKIE)
+        self.assertNotIn(token.encode(), api.AUTH_DB.read_bytes())
+        self.assertNotIn(self.secret.encode(), api.AUTH_DB.read_bytes())
+        with self.client() as other:
+            other.cookies.set(api.COOKIE, token)
+            self.assertTrue(other.get("/api/session").json()["authenticated"])
+            with patch.object(api, "CODE", secrets.token_bytes(32)):
+                self.assertFalse(other.get("/api/session").json()["authenticated"])
+        self.assertEqual(self.client1.delete("/api/session").status_code, 200)
+        self.client1.cookies.set(api.COOKIE, token)
+        self.assertEqual(self.client1.get("/api/jobs").status_code, 401)
+
+    def test_remember_expires_and_session_only(self):
+        api = self.api
+        c = self.client1
+        old = c.cookies.get(api.COOKIE)
+        with api.database() as db:
+            expiry = db.execute(
+                "SELECT expires FROM devices WHERE token=?", (api.fingerprint(old),)
+            ).fetchone()[0]
+            self.assertAlmostEqual(expiry - time.time(), 90 * 86400, delta=3)
+            db.execute(
+                "UPDATE devices SET expires=? WHERE token=?",
+                (int(time.time()) - 1, api.fingerprint(old)),
+            )
+        self.assertFalse(c.get("/api/session").json()["authenticated"])
+        self.assertEqual(c.post(self.path, content=self.data).status_code, 401)
+        attempt = c.post("/api/session?remember=false", content=self.secret)
+        self.assertEqual(attempt.status_code, 200)
+        self.assertNotIn("max-age", attempt.headers["set-cookie"].lower())
+        self.assertNotIn("expires", attempt.headers["set-cookie"].lower())
+        self.assertTrue(c.get("/api/session").json()["authenticated"])
+        short = c.cookies.get(api.COOKIE)
+        with api.database() as db:
+            expiry = db.execute(
+                "SELECT expires FROM devices WHERE token=?", (api.fingerprint(short),)
+            ).fetchone()[0]
+            self.assertAlmostEqual(expiry - time.time(), 12 * 3600, delta=3)
 
     def test_upload_limits(self):
         c = self.client1

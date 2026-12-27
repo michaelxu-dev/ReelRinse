@@ -194,17 +194,11 @@ main {
   justify-content: center;
   padding: 52px 0;
 }
-.front,
 .desk,
 .grid {
   display: grid;
   width: 100%;
   align-items: center;
-}
-.front {
-  max-width: 1036px;
-  grid-template-columns: minmax(0, 1.15fr) minmax(360px, 1fr);
-  gap: clamp(60px, 8vw, 134px);
 }
 .kicker {
   font-size: 13px;
@@ -220,9 +214,6 @@ main {
   border-radius: 2px;
   box-shadow: none;
   background: var(--orange);
-}
-.intro h1 {
-  margin-bottom: 29px;
 }
 .compare {
   position: relative;
@@ -332,7 +323,7 @@ main {
   box-shadow: var(--shadow);
 }
 .access {
-  padding: clamp(30px, 3.45vw, 48px);
+  padding: 30px 32px 20px;
 }
 .tile {
   width: 52px;
@@ -352,12 +343,69 @@ main {
 .progress p {
   margin-top: 10px;
 }
-.access label {
-  display: block;
+.access .remember {
+  display: flex;
+  align-items: center;
+  gap: 9px;
   font-size: 14px;
-  font-weight: 650;
-  margin: 30px 0 9px;
+  cursor: pointer;
+  margin: 14px 0 0;
+  min-height: 30px;
 }
+.remember input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--green);
+}
+.password {
+  margin-top: 18px;
+}
+body:has(dialog[open]) {
+  overflow: hidden;
+}
+dialog {
+  background: #fff;
+  color: var(--ink);
+  width: min(418px, calc(100% - 32px));
+  max-width: none;
+  max-height: calc(100dvh - 36px);
+  border: 0;
+  padding: 0;
+  border-radius: 24px;
+  box-shadow: 0 28px 80px #071c2b40;
+}
+dialog::backdrop {
+  background: rgb(8 34 42 / 48%);
+  backdrop-filter: blur(5px);
+}
+.access-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+.access .tile {
+  margin-bottom: 18px;
+  width: 46px;
+  height: 46px;
+}
+.access .close {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  background: var(--bg);
+  color: var(--quiet);
+}
+.access .close:hover {
+  color: var(--ink);
+}
+.access .link.center {
+  margin: 12px auto 0;
+}
+.access p {
+  font-size: 14px;
+}
+
 .password {
   border: 1px solid #cfd7d5;
   border-radius: 13px;
@@ -720,10 +768,6 @@ progress::-moz-progress-bar {
   .shell {
     padding: 0 32px;
   }
-  .front {
-    gap: 42px;
-    grid-template-columns: 1fr 1fr;
-  }
   .desk,
   .grid {
     gap: 22px;
@@ -775,31 +819,10 @@ progress::-moz-progress-bar {
   main {
     padding: 28px 0 32px;
   }
-  .front,
   .desk,
   .grid {
     grid-template-columns: minmax(0, 1fr);
     gap: 22px;
-  }
-  .intro .kicker,
-  .intro .sub,
-  .access .tile,
-  .access p {
-    display: none;
-  }
-  .intro h1 {
-    font-size: clamp(26px, 7.2vw, 36px);
-    margin-bottom: 18px;
-    letter-spacing: -0.06em;
-  }
-  .intro h1 br {
-    display: none;
-  }
-  :lang(en) .intro h1 {
-    font-size: clamp(22px, 6.25vw, 30px);
-  }
-  :lang(en) .intro h1 em {
-    margin-left: 0.23em;
   }
   .compare {
     border-radius: 16px;
@@ -814,10 +837,6 @@ progress::-moz-progress-bar {
   }
   h2 {
     font-size: 22px;
-  }
-  .access label {
-    margin: 18px 0 8px;
-    font-size: 13px;
   }
   .password input {
     height: 48px;
@@ -847,28 +866,27 @@ progress::-moz-progress-bar {
   .drop .sub {
     margin-top: 12px;
   }
-  .sample {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-  }
   .sample .compare {
-    width: 36%;
-    flex-shrink: 0;
-    pointer-events: none;
-    border-radius: 10px;
-  }
-  .sample .handle,
-  .sample .stamp,
-  .sample input {
-    display: none;
+    width: 100%;
+    aspect-ratio: 1.94;
   }
   .sample .outline {
-    font-size: 14px;
-    padding: 8px 10px;
-    margin: 0;
-    border: none;
+    margin-top: 10px;
+  }
+  .start h1 {
+    font-size: clamp(26px, 7vw, 32px);
+  }
+  :lang(en) .start h1 {
+    font-size: clamp(21px, 5.95vw, 30px);
+  }
+  .start .hint {
+    font-size: 12px;
+  }
+  .access .tile {
+    margin-bottom: 15px;
+  }
+  .access .link.center {
+    margin-bottom: -8px;
   }
   .desk {
     gap: 15px;

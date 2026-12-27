@@ -21,3 +21,4 @@ dist/
 *.local.jsonc
 *.token
 .private/
+*.sqlite3*

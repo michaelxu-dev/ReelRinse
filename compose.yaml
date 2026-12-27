@@ -11,6 +11,9 @@ services:
     environment:
       RR_KEY_FILE: /run/secrets/family
       RR_STORAGE: /tmp/reelrinse-jobs
+      RR_AUTH_DIR: /home/rr/devices
+    volumes:
+      - device_data:/home/rr/devices
     secrets:
       - family
     healthcheck:
@@ -53,3 +56,6 @@ secrets:
     file: ./.private/family.secret
   tunnel:
     file: ./.private/tunnel.token
+
+volumes:
+  device_data:

@@ -9,7 +9,7 @@
 
    zsh ~/Projects/ReelRinse/deploy/mac-service.command stop
 
-5. 在 HP 按 Y。等几秒后，打开自己的工作台网址，用原家庭访问码重新登录。点“先用示例试试”，检查上传、预览和下载。以后保持 Docker Desktop 在登录时启动，HP 需要开机、联网、保持唤醒。
+5. 在 HP 按 Y。等几秒后，打开自己的工作台网址，点“先用示例试试”，点击上传时输入原家庭访问码，检查上传、预览和下载。以后保持 Docker Desktop 在登录时启动，HP 需要开机、联网、保持唤醒。
 6. 若要切回 Mac，先在 HP 双击 Stop-HP.cmd，确认容器已停止，再在 Mac 执行下方命令。
 
    zsh ~/Projects/ReelRinse/deploy/mac-service.command start

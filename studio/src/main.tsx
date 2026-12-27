@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, type FormEvent } from "react";
+import { useState, useRef, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import {
   ArrowRight,
@@ -28,6 +28,7 @@ import {
   Scissors,
   Languages,
 } from "lucide-react";
+import { AccessDialog } from "./AccessDialog";
 import { Editor, type Translator, type Rect, type Info } from "./Editor";
 import mark from "../../docs/assets/mark.svg";
 import example from "../../docs/assets/lighthouse.mp4";
@@ -65,7 +66,14 @@ function msg(err: string, t: Translator) {
       "访问码不对，请再试一次。",
       "Check your access code and try again.",
     ),
-    auth: t("登录已过期，请重新输入访问码。", "Sign in again to continue."),
+    auth: t(
+      "授权已过期，上传时请重新验证。",
+      "Access expired. Verify again on upload.",
+    ),
+    cookie: t(
+      "请允许此网站使用 Cookie，再试一次。",
+      "Allow cookies for this site, then try again.",
+    ),
     slow: t(
       "尝试次数过多，请 5 分钟后再试。",
       "Too many attempts. Try again in 5 minutes.",
@@ -156,7 +164,13 @@ function App() {
   const [session, auth] = useState<"loading" | "guest" | "in">("loading");
   const [offline, setOffline] = useState(false);
   const [error, setError] = useState("");
-  const [show, see] = useState(false);
+  // null means no pending upload. true is the explicit skip-preview action.
+  const [pending, promptAccess] = useState<boolean | null>(null);
+  const [accessError, showAccessError] = useState("");
+  const [checking, setChecking] = useState(false);
+  const verifying = useRef(false);
+  const activity = useRef(0);
+  const authVersion = useRef(0);
   const [loading, wait] = useState(false);
   const [f, file] = useState<File | null>(null);
   const [url, src] = useState("");
@@ -189,6 +203,9 @@ function App() {
   const path = job ? "jobs/" + job.id : "";
   const output = "/api/" + path + "/file";
   function reset(keepPicker = false) {
+    activity.current++;
+    promptAccess(null);
+    showAccessError("");
     forceManual.current = false;
     result(null);
     file(null);
@@ -207,30 +224,43 @@ function App() {
   function fault(e: unknown) {
     const text = e instanceof Error ? e.message : "offline";
     if (text === "auth") {
-      reset();
+      authVersion.current++;
       auth("guest");
+      result(null);
+      prepare(null);
     }
     if (text === "expired") reset();
     setOffline(text === "offline");
     setError(text);
   }
-  async function check() {
-    wait(true);
-    try {
-      const data = await api("session");
-      auth(data.authenticated ? "in" : "guest");
-      if (data.authenticated) result((await api("jobs"))[0] || null);
-      setOffline(false);
-      setError("");
-    } catch (e) {
-      auth("guest");
-      fault(e);
-    } finally {
-      wait(false);
-    }
-  }
+  // Initial session lookup never gates the picker. Ignore a late task
+  // restore if the visitor has already started editing a different clip.
   useEffect(() => {
-    check();
+    let stale = false;
+    const initial = activity.current;
+    const version = authVersion.current;
+    async function restore() {
+      try {
+        const data = await api("session");
+        if (stale || verifying.current || version !== authVersion.current)
+          return;
+        auth(data.authenticated ? "in" : "guest");
+        if (data.authenticated && initial === activity.current) {
+          const jobs = await api("jobs");
+          if (!stale && initial === activity.current && jobs[0])
+            result(jobs[0]);
+        }
+      } catch (e) {
+        if (stale || verifying.current || version !== authVersion.current)
+          return;
+        auth("guest");
+        setOffline(!(e instanceof Error && e.message === "auth"));
+      }
+    }
+    void restore();
+    return () => {
+      stale = true;
+    };
   }, []);
   useEffect(() => {
     document.documentElement.lang = en ? "en" : "zh-Hans";
@@ -298,36 +328,49 @@ function App() {
     const timer = setInterval(clock, 5000);
     return () => clearInterval(timer);
   }, [job?.expires]);
-  async function login(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    const form = e.currentTarget;
-    wait(true);
+  function askForCode(skipPreview: boolean) {
+    showAccessError("");
+    auth("guest");
+    promptAccess(skipPreview);
+  }
+  async function login(code: string, remember: boolean) {
+    if (pending === null || verifying.current) return;
+    const skip = pending;
+    authVersion.current++;
+    verifying.current = true;
+    setChecking(true);
+    showAccessError("");
     try {
-      await api(
-        "session",
-        "POST",
-        String(new FormData(form).get("pass") || "")
-          .trim()
-          .toLowerCase(),
-      );
-      form.reset();
+      await api("session?remember=" + remember, "POST", code);
+      const state = await api("session");
+      if (!state.authenticated) throw Error("cookie");
       auth("in");
       setOffline(false);
-      setError("");
-      see(false);
+      promptAccess(null);
+      sendClip(skip);
     } catch (err) {
-      fault(err);
+      const detail = err instanceof Error ? err.message : "offline";
+      showAccessError(detail);
+      setOffline(detail === "offline");
     } finally {
-      wait(false);
+      verifying.current = false;
+      setChecking(false);
     }
   }
   async function leave() {
+    if (verifying.current || loading || job || xhr.current) return;
+    activity.current++;
+    authVersion.current++;
+    wait(true);
     try {
       await api("session", "DELETE");
-      reset();
       auth("guest");
+      setError("");
+      setOffline(false);
     } catch (e) {
       fault(e);
+    } finally {
+      wait(false);
     }
   }
   async function discard(again = false) {
@@ -435,12 +478,12 @@ function App() {
   async function demo() {
     wait(true);
     try {
+      const initial = activity.current;
       const res = await fetch(example);
       if (!res.ok) throw Error("offline");
-      choose(
-        new File([await res.blob()], "Lighthouse.mp4", { type: "video/mp4" }),
-        true,
-      );
+      const clip = await res.blob();
+      if (activity.current === initial)
+        choose(new File([clip], "Lighthouse.mp4", { type: "video/mp4" }), true);
     } catch (e) {
       fault(e);
     } finally {
@@ -463,9 +506,37 @@ function App() {
       wait(false);
     }
   }
-  function start(skipPreview = false) {
-    if (!f || xhr.current || loading) return;
+  async function start(skipPreview = false) {
+    if (!f || xhr.current || loading || verifying.current || pending !== null)
+      return;
     if (skipPreview ? preview !== "failed" : !info || !valid) return;
+    setError("");
+    authVersion.current++;
+    // Check expiry before sending any video bytes. A stale tab might have
+    // been signed out in a different window.
+    const attempt = ++activity.current;
+    document.querySelector<HTMLVideoElement>(".viewer video")?.pause();
+    verifying.current = true;
+    setChecking(true);
+    try {
+      const state = await api("session");
+      if (activity.current !== attempt) return;
+      setOffline(false);
+      if (!state.authenticated) {
+        askForCode(skipPreview);
+        return;
+      }
+      auth("in");
+      sendClip(skipPreview);
+    } catch (e) {
+      if (activity.current === attempt) fault(e);
+    } finally {
+      verifying.current = false;
+      setChecking(false);
+    }
+  }
+  function sendClip(skipPreview: boolean) {
+    if (!f || xhr.current || currentURL.current !== url) return;
     setError("");
     upload(0);
     const req = (xhr.current = new XMLHttpRequest());
@@ -487,6 +558,9 @@ function App() {
       if (req.status === 202 && req.response?.id) {
         result(req.response);
         setOffline(false);
+      } else if (req.status === 401) {
+        forceManual.current = manual;
+        askForCode(skipPreview);
       } else if (req.status === 409) {
         api("jobs")
           .then((jobs) => {
@@ -557,79 +631,6 @@ function App() {
     (!manual ||
       (box && !tooBig && box[2] * info.w >= 4 && box[3] * info.h >= 4));
   const content = () => {
-    if (session === "loading")
-      return <div className="center">{loadingIcon}</div>;
-    if (!logged)
-      return (
-        <div className="front">
-          <section className="intro">
-            <div className="kicker">
-              <span /> {t("视频去水印", "Video watermark remover")}
-            </div>
-            <h1>
-              {t("留住画面，", "Keep the scene.")}
-              <br />
-              <em>{t("去掉水印。", "Lose the mark.")}</em>
-            </h1>
-            <Compare t={t} />
-            <p className="sub center">
-              <ChevronLeft />
-              {t("左右拖动，看看修复效果", "Slide to compare the results")}
-              <ChevronRight />
-            </p>
-          </section>
-          <form className="card access" onSubmit={login}>
-            <div className="tile">
-              <KeyRound />
-            </div>
-            <h2>{t("进入工作台", "Open studio")}</h2>
-            <p>
-              {t(
-                "输入家庭访问码，开始处理视频。",
-                "Use your family code to edit a video.",
-              )}
-            </p>
-            <label htmlFor="pass">
-              {t("家庭访问码", "Family access code")}
-            </label>
-            <div className="password">
-              <input
-                id="pass"
-                type={show ? "text" : "password"}
-                autoCapitalize="none"
-                spellCheck={false}
-                required
-                autoComplete="current-password"
-                name="pass"
-                placeholder={t("输入访问码", "Enter code")}
-                maxLength={128}
-              />
-              <button
-                type="button"
-                aria-label={t("显示或隐藏访问码", "Show or hide code")}
-                onClick={() => see(!show)}
-              >
-                {show ? <EyeOff /> : <Eye />}
-              </button>
-            </div>
-            {warn}
-            <button className="cta" disabled={loading}>
-              {t("进入工作台", "Enter studio")}
-              {loading ? loadingIcon : <ArrowRight />}
-            </button>
-            {offline && (
-              <button className="link center" type="button" onClick={check}>
-                <RefreshCw />
-                {t("重新连接", "Reconnect")}
-              </button>
-            )}
-            <div className="hint">
-              <LockKeyhole />
-              {t("仅限家庭成员使用", "Private family access")}
-            </div>
-          </form>
-        </div>
-      );
     if (active || percent !== null) {
       const p = percent ?? job?.progress ?? 0;
       return (
@@ -730,9 +731,12 @@ function App() {
       return (
         <section className="start">
           <div className="kicker">
-            <span /> {t("视频工作台", "Video studio")}
+            <span /> {t("视频去水印", "Video watermark remover")}
           </div>
-          <h1>{t("选择要处理的视频", "Choose a clip")}</h1>
+          <h1>
+            {t("留住画面，", "Keep the scene. ")}
+            <em>{t("去掉水印。", "Lose the mark.")}</em>
+          </h1>
           <div className="card grid">
             <div
               className={"drop" + (drag ? " over" : "")}
@@ -783,10 +787,15 @@ function App() {
           {warn}
           <div className="hint">
             <ShieldCheck />
-            {t(
-              "点击上传按钮才会发送视频，成片 30 分钟后自动删除。",
-              "Upload starts after you confirm. Results expire after 30 minutes.",
-            )}
+            {logged
+              ? t(
+                  "点击上传后才会发送视频，成片保留 30 分钟。",
+                  "Results are available for 30 minutes after processing.",
+                )
+              : t(
+                  "可直接预览和框选，首次上传需家庭访问码。",
+                  "Preview and select an area now. Your first upload needs a family code.",
+                )}
           </div>
         </section>
       );
@@ -809,7 +818,7 @@ function App() {
           {warn}
           <button
             className="cta"
-            disabled={loading}
+            disabled={loading || checking}
             onClick={() => start(true)}
           >
             <ArrowUpFromLine />
@@ -817,8 +826,8 @@ function App() {
           </button>
           <button
             className="outline full"
-            disabled={loading}
             onClick={retryPreview}
+            disabled={loading || checking}
           >
             <RefreshCw />
             {t("重新预览", "Retry preview")}
@@ -944,10 +953,19 @@ function App() {
           <button
             className="cta"
             onClick={() => start()}
-            disabled={!valid || loading || preview !== "ready"}
+            disabled={!valid || loading || checking || preview !== "ready"}
           >
-            {t("上传并处理", "Upload & process")}
-            <ArrowRight />
+            {checking && pending === null ? (
+              <>
+                {loadingIcon}
+                {t("正在连接…", "Connecting…")}
+              </>
+            ) : (
+              <>
+                {t("上传并处理", "Upload & process")}
+                <ArrowRight />
+              </>
+            )}
           </button>
           <div className="hint">
             MP4 · {t("最高 1080p", "Up to 1080p")} · 30 fps
@@ -978,7 +996,7 @@ function App() {
           </button>
           {logged && (
             <button
-              disabled={!!job || percent !== null || loading}
+              disabled={!!job || percent !== null || loading || checking}
               onClick={leave}
               title={t("退出登录", "Sign out")}
               aria-label={t("退出登录", "Sign out")}
@@ -1001,6 +1019,20 @@ function App() {
         }}
       />
       <main>{content()}</main>
+      {pending !== null && (
+        <AccessDialog
+          t={t}
+          busy={checking}
+          message={accessError ? msg(accessError, t) : ""}
+          cancel={() => {
+            if (!verifying.current) {
+              promptAccess(null);
+              showAccessError("");
+            }
+          }}
+          confirm={login}
+        />
+      )}
       <footer>
         <span>ReelRinse</span>
         <span>

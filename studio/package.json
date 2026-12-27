@@ -4,16 +4,18 @@
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && vite build",
-    "dev": "vite"
+    "dev": "vite",
+    "test": "npm run build && node --test tests/access.mjs"
   },
   "dependencies": {
+    "lucide-react": "^1.96.0",
     "react": "^19.2.0",
-    "react-dom": "^19.2.0",
-    "lucide-react": "^1.96.0"
+    "react-dom": "^19.2.0"
   },
   "devDependencies": {
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
+    "playwright": "^1.66.1",
     "typescript": "^7.1.2",
     "vite": "^8.4.6"
   }

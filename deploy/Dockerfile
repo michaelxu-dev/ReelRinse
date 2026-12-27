@@ -9,5 +9,6 @@ RUN pip install --no-cache-dir --disable-pip-version-check -r requirements-web.t
 COPY clean.py ./
 COPY backend/*.py ./backend/
 COPY profiles/portrait.json ./profiles/
+RUN install -d -m 700 -o 10001 -g 10001 /home/rr/devices
 USER 10001:10001
 CMD ["python","-m","uvicorn","backend.app:app","--host","0.0.0.0","--port","3003","--no-access-log","--no-proxy-headers","--no-server-header"]

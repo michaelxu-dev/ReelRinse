@@ -1,16 +1,18 @@
 """Family web app. Run a single ASGI worker. Only bind to loopback or an isolated network."""
 
 import asyncio
+import hmac
 import json
 import math
 import os
 import secrets
 import shutil
 import signal
+import sqlite3
 import sys
 import tempfile
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -27,10 +29,35 @@ if len(CODE) < 16:
 CAP = 50_000_000
 TTL = 30 * 60
 COOKIE = "__Host-reelrinse"
-sessions = {}
+REMEMBER_SECONDS = 90 * 24 * 3600
+SESSION_SECONDS = 12 * 3600
+AUTH_DIR = Path(os.environ.get("RR_AUTH_DIR", STORE / "access"))
+AUTH_DB = AUTH_DIR / "devices.sqlite3"
 fails = {}
 jobs = {}
 slot = asyncio.Semaphore(1)
+
+
+def database():
+    return closing(sqlite3.connect(AUTH_DB, isolation_level=None, timeout=2))
+
+
+def initialize_devices():
+    AUTH_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if AUTH_DIR.is_symlink() or AUTH_DIR.stat().st_uid != os.getuid():
+        raise RuntimeError("Unsafe device directory")
+    AUTH_DIR.chmod(0o700)
+    with database() as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS devices (
+            token BLOB PRIMARY KEY NOT NULL, expires INTEGER NOT NULL, owner TEXT NOT NULL
+        )""")
+        db.execute("DELETE FROM devices WHERE expires <= ?", (time.time(),))
+    AUTH_DB.chmod(0o600)
+
+
+def fingerprint(sid: str):
+    # A code change invalidates prior devices. Never store raw cookie values.
+    return hmac.digest(CODE, sid.encode("utf-8"), "sha256")
 
 
 def remove(j):
@@ -40,10 +67,9 @@ def remove(j):
 
 def cleanup():
     now = time.time()
-    for d in [sessions, fails]:
-        for k, v in list(d.items()):
-            if v[0] < now:
-                d.pop(k, None)
+    for k, v in list(fails.items()):
+        if v[0] < now:
+            fails.pop(k, None)
     for j in list(jobs.values()):
         if j.get("expires", now + 1) <= now:
             remove(j)
@@ -53,6 +79,8 @@ async def sweep():
     while True:
         await asyncio.sleep(20)
         cleanup()
+        with database() as db:
+            db.execute("DELETE FROM devices WHERE expires <= ?", (time.time(),))
 
 
 @asynccontextmanager
@@ -61,6 +89,7 @@ async def lifespan(app):
     if STORE.is_symlink() or STORE.stat().st_uid != os.getuid():
         raise RuntimeError("Unsafe storage directory")
     STORE.chmod(0o700)
+    initialize_devices()
     for folder in STORE.glob("rr-*"):
         if folder.is_dir() and not folder.is_symlink():
             shutil.rmtree(folder)
@@ -88,9 +117,15 @@ async def guard(req: Request, call_next):
 
 
 def owner(req, required=True):
-    s = sessions.get(req.cookies.get(COOKIE))
-    if s and s[0] > time.time():
-        return s[1]
+    sid = req.cookies.get(COOKIE)
+    if sid and len(sid) == 43:
+        with database() as db:
+            row = db.execute(
+                "SELECT owner FROM devices WHERE token=? AND expires>?",
+                (fingerprint(sid), time.time()),
+            ).fetchone()
+        if row:
+            return row[0]
     if required:
         raise HTTPException(401, "auth")
 
@@ -114,7 +149,7 @@ async def chunks(req, limit):
 
 
 @app.post("/api/session")
-async def login(req: Request, response: Response):
+async def login(req: Request, response: Response, remember: bool = True):
     cleanup()
     ip = req.headers.get("x-rr-client", "local")
     try:
@@ -130,11 +165,16 @@ async def login(req: Request, response: Response):
         raise HTTPException(401, "code")
     fails.pop(ip, None)
     sid = secrets.token_urlsafe(32)
-    sessions[sid] = (time.time() + 604800, secrets.token_hex(16))
+    duration = REMEMBER_SECONDS if remember else SESSION_SECONDS
+    with database() as db:
+        db.execute(
+            "INSERT INTO devices(token, expires, owner) VALUES(?,?,?)",
+            (fingerprint(sid), int(time.time()) + duration, secrets.token_hex(16)),
+        )
     response.set_cookie(
         COOKIE,
         sid,
-        max_age=604800,
+        max_age=duration if remember else None,
         secure=True,
         httponly=True,
         samesite="strict",
@@ -145,8 +185,12 @@ async def login(req: Request, response: Response):
 
 @app.delete("/api/session")
 async def logout(req: Request, response: Response):
-    uid = owner(req)
-    sessions.pop(req.cookies.get(COOKIE), None)
+    uid = owner(req, False)
+    if uid:
+        with database() as db:
+            db.execute(
+                "DELETE FROM devices WHERE token=?", (fingerprint(req.cookies[COOKIE]),)
+            )
     response.delete_cookie(
         COOKIE, path="/", secure=True, httponly=True, samesite="strict"
     )
