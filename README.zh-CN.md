@@ -8,9 +8,10 @@
 [![OpenCV](https://img.shields.io/badge/OpenCV-5C3EE8?logo=opencv&logoColor=white)](requirements.txt)
 [![FFmpeg](https://img.shields.io/badge/FFmpeg-007808?logo=ffmpeg&logoColor=white)](backend/video.py)
 
-**[在线体验 · reelrinse.whaleproduction.com](https://reelrinse.whaleproduction.com/)** · [English](README.md)
+**在线体验** [reelrinse.whaleproduction.com](https://reelrinse.whaleproduction.com/)<br>
+[看 8 秒钟的处理前后对比](https://michaelxu-dev.github.io/ReelRinse/?lang=zh) · [English](README.md)
 
-[看 8 秒钟的处理前后对比](https://michaelxu-dev.github.io/ReelRinse/?lang=zh)，也可以点下图打开工作台。预览和框选无需登录，上传处理时需要家庭访问码。
+预览和框选无需登录，上传处理时需要家庭访问码。
 
 <p align="center">
   <a href="https://reelrinse.whaleproduction.com/"><img src="docs/screenshots/phone-zh.jpg" width="390" alt="手机上的帧干净编辑页面，橙色选框已框住灯塔上方的 SAMPLE 水印，下方是上传并处理按钮"></a>

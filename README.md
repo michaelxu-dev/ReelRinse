@@ -8,9 +8,10 @@
 [![OpenCV](https://img.shields.io/badge/OpenCV-5C3EE8?logo=opencv&logoColor=white)](requirements.txt)
 [![FFmpeg](https://img.shields.io/badge/FFmpeg-007808?logo=ffmpeg&logoColor=white)](backend/video.py)
 
-**[Live demo · reelrinse.whaleproduction.com](https://reelrinse.whaleproduction.com/)** · [简体中文](README.zh-CN.md)
+**Live demo** [reelrinse.whaleproduction.com](https://reelrinse.whaleproduction.com/)<br>
+[Watch the 8-second comparison](https://michaelxu-dev.github.io/ReelRinse/) · [简体中文](README.zh-CN.md)
 
-[Watch the 8-second comparison](https://michaelxu-dev.github.io/ReelRinse/) or tap the screenshot to try the editor. Anyone can preview a clip and draw a box. Uploads require a family code.
+Preview a clip and draw a box without signing in. Uploads require a family code.
 
 <p align="center">
   <a href="https://reelrinse.whaleproduction.com/"><img src="docs/screenshots/phone-en.jpg" width="390" alt="ReelRinse on a phone with an orange selection around SAMPLE in the sky above a lighthouse and the Upload &amp; process button below"></a>
