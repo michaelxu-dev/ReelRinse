@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+.DS_Store
+*.mp4
+*.MP4
+*.mov
+*.MOV
+!docs/assets/lighthouse.mp4
+!docs/assets/compare.mp4
+.env
+.wrangler/
+.ruff_cache/

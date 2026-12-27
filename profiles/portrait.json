@@ -1,0 +1,27 @@
+{
+  "size": [576, 1024],
+  "color_threshold": 45,
+  "min_color_pixels": 7,
+  "min_segment_frames": 3,
+  "marks": [
+    {
+      "name": "left",
+      "note": [39, 497],
+      "brand": [7, 517, 82, 538],
+      "handle": [7, 539, 108, 559]
+    },
+    {
+      "name": "right",
+      "protect_top": 770,
+      "note": [528, 804],
+      "brand": [496, 823, 569, 844],
+      "handle": [471, 845, 571, 866]
+    }
+  ],
+  "outro": {
+    "center_box": [204, 302, 382, 492],
+    "min_color_pixels": 40,
+    "min_seconds": 0.5,
+    "max_seconds": 6
+  }
+}
