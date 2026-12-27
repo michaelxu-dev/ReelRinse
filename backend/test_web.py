@@ -130,15 +130,70 @@ class Family(unittest.TestCase):
 
     def test_cancel(self):
         c = self.client1
+        before = c.get("/api/stats").json()
         job = c.post(self.path, content=self.data).json()
         self.assertEqual(c.post(self.path, content=self.data).status_code, 409)
         url = "/api/jobs/" + job["id"]
         self.assertEqual(c.delete(url).status_code, 200)
         self.assertEqual(c.get(url).status_code, 404)
+        self.assertEqual(c.get("/api/stats").json(), before)
         self.assertEqual(list(self.api.STORE.iterdir()), [])
+
+    def test_failed_job_not_counted(self):
+        c = self.client1
+        before = c.get("/api/stats").json()
+        job = c.post(self.path, content=self.data[:20]).json()
+        url = "/api/jobs/" + job["id"]
+        for _ in range(100):
+            if c.get(url).json()["stage"] == "failed":
+                break
+            time.sleep(0.05)
+        self.assertEqual(c.get(url).json()["stage"], "failed")
+        self.assertEqual(c.get("/api/stats").json(), before)
+
+    def test_private_visits_and_expiry(self):
+        c = self.client1
+        c.cookies.clear()
+        stats = c.get("/api/stats").json()
+        self.assertEqual(set(stats), {"since", "processed"})
+        self.assertGreater(stats["since"], 0)
+        self.assertIn(c.get("/api/visits").status_code, (404, 405))
+        self.assertEqual(c.get("/usage.sqlite3").status_code, 404)
+        self.assertEqual(c.post("/api/visits", content="unexpected").status_code, 413)
+        for ip, country in [
+            ("192.0.2.1", "CA"),
+            ("192.0.2.1", "CA"),
+            ("2001:db8::01", "US"),
+            ("invalid", "invalid"),
+        ]:
+            response = c.post(
+                "/api/visits", headers={"x-rr-client": ip, "x-rr-country": country}
+            )
+            self.assertEqual(response.status_code, 204)
+            self.assertEqual(response.content, b"")
+            c.get("/api/session")
+            self.assertEqual(c.get("/api/stats").json(), stats)
+        usage = self.api.usage
+        self.assertEqual(usage.path.stat().st_mode & 0o777, 0o600)
+        with usage.connect() as db, db:
+            self.assertEqual(
+                db.execute("SELECT count(*),count(DISTINCT ip) FROM visits").fetchone(),
+                (4, 2),
+            )
+            self.assertEqual(
+                db.execute("SELECT country FROM visits WHERE ip IS NULL").fetchone(),
+                ("XX",),
+            )
+            db.execute("UPDATE visits SET opened=1 WHERE country='CA'")
+        usage.initialize()
+        self.assertEqual(usage.public(), stats)
+        with usage.connect(readonly=True) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM visits").fetchone(), (2,))
+            self.assertEqual(db.execute("SELECT opens FROM totals").fetchone(), (4,))
 
     def test_range_ownership_and_expiry(self):
         c = self.client1
+        before = c.get("/api/stats").json()
         job = c.post(self.path, content=self.data).json()
         url = "/api/jobs/" + job["id"]
         self.assertEqual(c.get("/api/jobs").json()[0]["id"], job["id"])
@@ -148,6 +203,8 @@ class Family(unittest.TestCase):
                 break
             time.sleep(0.1)
         self.assertEqual(state["stage"], "done")
+        after = c.get("/api/stats").json()
+        self.assertEqual(after, {**before, "processed": before["processed"] + 1})
         self.assertEqual(state["trimmed"], 0)
         self.assertEqual(state["frames"], 192)
         res = c.get(url + "/file")
@@ -157,6 +214,7 @@ class Family(unittest.TestCase):
         seg = c.get(url + "/file?preview=1", headers={"range": "bytes=0-1023"})
         self.assertEqual(seg.status_code, 206)
         self.assertEqual(seg.content, res.content[:1024])
+        self.assertEqual(c.get("/api/stats").json(), after)
         self.assertIn("inline", seg.headers["content-disposition"])
         c.cookies.clear()
         self.signin(c)
@@ -165,6 +223,8 @@ class Family(unittest.TestCase):
         self.assertEqual(c.get("/api/jobs").json(), [])
         self.api.jobs[job["id"]]["expires"] = time.time() - 1
         self.api.cleanup()
+        self.api.usage.initialize()
+        self.assertEqual(c.get("/api/stats").json(), after)
         self.assertEqual(list(self.api.STORE.iterdir()), [])
 
 

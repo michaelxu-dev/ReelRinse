@@ -19,6 +19,8 @@ test("The family code gates uploads only", async (t) => {
   let authorized = false;
   const uploads = [];
   const choices = [];
+  await page.route("**/api/visits", (route) => route.fulfill({ status: 204 }));
+  await page.route("**/api/stats", (route) => route.fulfill({ status: 503 }));
   await page.route("**/api/session*", async (route) => {
     const req = route.request();
     if (req.method() === "DELETE") authorized = false;

@@ -19,6 +19,8 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from backend.usage import Usage
+
 ROOT = Path(__file__).resolve().parents[1]
 STORE = Path(
     os.environ.get("RR_STORAGE", Path(tempfile.gettempdir()) / "reelrinse-jobs")
@@ -33,6 +35,7 @@ REMEMBER_SECONDS = 90 * 24 * 3600
 SESSION_SECONDS = 12 * 3600
 AUTH_DIR = Path(os.environ.get("RR_AUTH_DIR", STORE / "access"))
 AUTH_DB = AUTH_DIR / "devices.sqlite3"
+usage = Usage(AUTH_DIR)
 fails = {}
 jobs = {}
 slot = asyncio.Semaphore(1)
@@ -76,9 +79,13 @@ def cleanup():
 
 
 async def sweep():
+    next_expiry = time.monotonic() + 3600
     while True:
         await asyncio.sleep(20)
         cleanup()
+        if time.monotonic() >= next_expiry:
+            usage.expire()
+            next_expiry = time.monotonic() + 3600
         with database() as db:
             db.execute("DELETE FROM devices WHERE expires <= ?", (time.time(),))
 
@@ -90,6 +97,7 @@ async def lifespan(app):
         raise RuntimeError("Unsafe storage directory")
     STORE.chmod(0o700)
     initialize_devices()
+    usage.initialize()
     for folder in STORE.glob("rr-*"):
         if folder.is_dir() and not folder.is_symlink():
             shutil.rmtree(folder)
@@ -133,6 +141,28 @@ def owner(req, required=True):
 @app.get("/api/session")
 async def session(req: Request):
     return {"authenticated": bool(owner(req, False))}
+
+
+@app.get("/api/stats")
+async def stats():
+    try:
+        return usage.public()
+    except sqlite3.Error:
+        raise HTTPException(503, "offline")
+
+
+@app.post("/api/visits")
+async def visit(req: Request):
+    # Only the private proxy supplies the visitor metadata. No client payload.
+    if (
+        req.headers.get("content-length", "0") != "0"
+        or "transfer-encoding" in req.headers
+    ):
+        raise HTTPException(413, "size")
+    usage.opened(
+        req.headers.get("x-rr-client", ""), req.headers.get("x-rr-country", "XX")
+    )
+    return Response(status_code=204)
 
 
 async def chunks(req, limit):
@@ -246,6 +276,7 @@ async def process(j, opts):
                 j.update(stage="failed", error=j.get("error", "process"))
             else:
                 j.update(stage="done", progress=100)
+                usage.completed()
     except asyncio.CancelledError:
         j.update(stage="failed", error="cancel")
         raise

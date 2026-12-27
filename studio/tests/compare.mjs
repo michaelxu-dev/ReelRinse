@@ -12,6 +12,8 @@ test("Sample buttons show the original or repair and keep the slider usable", as
   t.after(() => browser.close());
   const page = await browser.newPage({ ...devices["iPhone 15"] });
   page.setDefaultTimeout(8000);
+  await page.route("**/api/visits", (route) => route.fulfill({ status: 204 }));
+  await page.route("**/api/stats", (route) => route.fulfill({ status: 503 }));
   await page.route("**/api/session*", (route) =>
     route.fulfill({ json: { authenticated: false } }),
   );

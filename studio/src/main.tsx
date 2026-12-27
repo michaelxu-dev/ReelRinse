@@ -130,6 +130,66 @@ function msg(err: string, t: Translator) {
   return map[err] || map.process;
 }
 const mb = (n: number) => (n / 1e6).toFixed(1) + " MB";
+
+function ProcessedCount({ en, done }: { en: boolean; done: boolean }) {
+  const [stats, setStats] = useState<{
+    since: number;
+    processed: number;
+  } | null>(null);
+  useEffect(() => {
+    let stale = false;
+    async function refresh() {
+      if (document.hidden) return;
+      try {
+        const data = await api("stats");
+        if (
+          !stale &&
+          Number.isSafeInteger(data.processed) &&
+          data.processed >= 0 &&
+          Number.isSafeInteger(data.since) &&
+          data.since > 0
+        ) {
+          setStats(data);
+        }
+      } catch {
+        // The counter is optional. Never interrupt editing or show a fake zero.
+      }
+    }
+    void refresh();
+    const timer = window.setInterval(refresh, 60000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      stale = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [done]);
+  if (!stats) return null;
+  const since = new Date(stats.since * 1000).toLocaleDateString(
+    en ? "en-US" : "zh-CN",
+    {
+      year: "numeric",
+      month: "short",
+      timeZone: "UTC",
+    },
+  );
+  const count = stats.processed.toLocaleString(en ? "en-US" : "zh-CN");
+  return (
+    <p className="processed-count">
+      {en ? (
+        <>
+          <strong>{count}</strong> {stats.processed === 1 ? "video" : "videos"}{" "}
+          processed since {since}
+        </>
+      ) : (
+        <>
+          自 {since} 起，已处理 <strong>{count}</strong> 个视频
+        </>
+      )}
+    </p>
+  );
+}
+
 function Compare({ t }: { t: Translator }) {
   const [split, setSplit] = useState(45);
   return (
@@ -217,6 +277,22 @@ function App() {
   const done = job?.stage === "done",
     failed = job?.stage === "failed";
   const active = !!job && !done && !failed;
+  useEffect(() => {
+    // Log one visible page load, independent of sessions, jobs and stats polling.
+    function opened() {
+      if (document.hidden) return;
+      document.removeEventListener("visibilitychange", opened);
+      void fetch("/api/visits", {
+        method: "POST",
+        headers: header,
+        credentials: "omit",
+        keepalive: true,
+      }).catch(() => {});
+    }
+    document.addEventListener("visibilitychange", opened);
+    opened();
+    return () => document.removeEventListener("visibilitychange", opened);
+  }, []);
   const path = job ? "jobs/" + job.id : "";
   const output = "/api/" + path + "/file";
   function reset(keepPicker = false) {
@@ -1050,6 +1126,7 @@ function App() {
           confirm={login}
         />
       )}
+      <ProcessedCount en={en} done={done} />
       <footer>
         <span>ReelRinse</span>
         <span>
@@ -1058,6 +1135,15 @@ function App() {
             "Only edit clips you own or have permission to use.",
           )}
         </span>
+        <details className="privacy">
+          <summary>{t("访问隐私", "Privacy")}</summary>
+          <p>
+            {t(
+              "为统计访问量，处理电脑会记录打开页面的时间、IP 地址和大致国家或地区。明细保留 30 天，累计次数长期保留。访问日志不含视频内容、文件名或家庭码。",
+              "For traffic statistics, the processing computer logs the time, IP address and approximate country or region of each page view for 30 days. Aggregate totals are kept. The access log excludes video content, file names and family codes.",
+            )}
+          </p>
+        </details>
       </footer>
     </div>
   );

@@ -11,6 +11,8 @@ export default {
     const { pathname, search } = url;
     if (!pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
     const allowed = [
+      [/^\/api\/stats$/, ["GET"]],
+      [/^\/api\/visits$/, ["POST"]],
       [/^\/api\/session$/, ["GET", "POST", "DELETE"]],
       [/^\/api\/jobs$/, ["GET", "POST"]],
       [/^\/api\/jobs\/[0-9a-f]{32}$/, ["GET", "DELETE"]],
@@ -30,6 +32,10 @@ export default {
       (!["GET", "HEAD"].includes(method) && h.get("X-ReelRinse") !== "1")
     )
       return error(403, "origin");
+    if (pathname === "/api/visits") {
+      if (h.get("Origin") !== url.origin) return error(403, "origin");
+      if (Number(h.get("Content-Length")) > 0) return error(413, "size");
+    }
     if (
       Number(h.get("Content-Length")) >
       (pathname.endsWith("/session") ? 128 : 50000000)
@@ -53,12 +59,17 @@ export default {
       if (h.has(name)) headers.set(name, h.get(name));
     }
     headers.set("X-RR-Client", h.get("CF-Connecting-IP") || "unknown");
+    if (pathname === "/api/visits")
+      headers.set("X-RR-Country", request.cf?.country || "XX");
     try {
       const res = await env.ORIGIN.fetch(
         new Request("http://localhost" + pathname + search, {
           method,
           headers,
-          body: method === "POST" ? request.body : null,
+          body:
+            method === "POST" && pathname !== "/api/visits"
+              ? request.body
+              : null,
           redirect: "manual",
         }),
       );

@@ -14,6 +14,21 @@
 
 使用高熵小写家庭码。访问码保存在处理电脑，Cookie 只在同源 HTTPS 下使用。每个浏览器会话只能查看自己的任务，最多保留一个任务。其他会话可以排队，处理电脑同时执行一个视频。成功或失败约 30 分钟后清理，支持手动删除。停止或重启后端会清空任务，请先保存成片。浏览器授权与视频分开保存，后端重启后仍有效。服务端只在 SQLite 中保存随机令牌的指纹、随机会话标识和过期时间。默认目录是 `RR_STORAGE/access`，可用 `RR_AUTH_DIR` 指定独立持久目录。Docker Compose 使用 `device_data` 卷。不要提交或分享授权数据库。更换家庭码并重启后端会让旧码签发的授权失效。此版本用于信任的家庭成员。对公众开放前需额外设计滥用防护、媒体处理隔离、队列和存储。
 
+## 视频计数与访问日志
+
+页面底部显示统计启用的月份和累计处理成功数。每个任务完成成片校验后计一次，含实际处理的灯塔示例。取消、失败、预览、下载和重复查询不会增加计数。同一视频重新处理成功会另计一次。计数在任务清理和服务重启后保留，不推算历史任务。公开的 `GET /api/stats` 仅返回起始时间和处理总数。
+
+网页首次可见时向 `POST /api/visits` 发送一次无正文请求，刷新会再记一次。会话检查、定时查询、切换语言和切回标签页不增加访问量。处理电脑离线或浏览器拦截请求时会漏记。独立 IP 仅供估算，共用网络、移动网络和 VPN 都会影响统计。Worker 采用 Cloudflare 提供的 [连接 IP](https://developers.cloudflare.com/fundamentals/reference/http-headers/#cf-connecting-ip) 和 [国家或地区代码](https://developers.cloudflare.com/workers/runtime-apis/request/)，不要把后端端口直接暴露到公网。
+
+私有日志位于 `RR_AUTH_DIR/usage.sqlite3`，和登录数据库分开。每条只保存时间、IP 和地区代码，明细保留 30 天，启动时及运行期间每小时清理一次。累计打开次数和处理成功数长期保留。请勿分享数据库或带有访客 IP 的截图。没有在线读取日志的接口，家庭码也不能读取这些数据。
+
+Mac 双击 `deploy/mac-stats.command` 查看汇总，回车刷新，输入 `d` 查看逐条明细，`s` 返回汇总，`q` 退出。默认读取 `~/Library/Application Support/ReelRinse/jobs/access`。报告按电脑本地时间显示，提供近 24 小时、7 天和 30 天的打开次数、独立 IP 数及按地区统计。默认列出最近 30 条。以下命令可指定时间范围及条数，或在 Docker 中查看。
+
+~~~sh
+zsh deploy/mac-stats.command --days 7 --detail --limit 100
+docker compose exec processor python -m backend.usage
+~~~
+
 ## 开发与测试
 
 使用 Python 3.12、带 libx264 的 FFmpeg 和 ffprobe、Node.js 22.12 以上版本。以下命令在仓库根目录执行。为独立测试准备新的测试密钥和临时目录，不要复用正在运行的家庭服务的数据目录。
